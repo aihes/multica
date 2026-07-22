@@ -431,6 +431,9 @@ func main() {
 	// GitHub PR-card API snapshot pipeline (MUL-5265): worker pool + TTL sweeper.
 	// No-op when unconfigured (no App private key).
 	h.PRRefresh.Start(sweepCtx)
+	if h.LarkInboundDeliveryWorker != nil {
+		go h.LarkInboundDeliveryWorker.Run(sweepCtx)
+	}
 
 	// Channel inbound supervisor (MUL-3620): holds the §4.4 WS lease per
 	// installation and drives each channel.Channel. It is built
@@ -539,6 +542,9 @@ func main() {
 			slog.Warn("channel supervisor: connections did not exit within shutdown timeout; proceeding",
 				"timeout", h.ChannelSupervisor.ShutdownTimeout().String(),
 			)
+		}
+		if h.LarkInboundDeliveryWorker != nil && !h.LarkInboundDeliveryWorker.WaitWithTimeout(5*time.Second) {
+			slog.Warn("lark inbound delivery worker did not exit within shutdown timeout")
 		}
 		if h.ChannelRouter != nil {
 			h.ChannelRouter.Drain()
