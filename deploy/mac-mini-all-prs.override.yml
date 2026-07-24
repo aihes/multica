@@ -1,0 +1,8 @@
+services:
+  backend:
+    image: local/multica-backend:all-prs-20260724
+    environment:
+      FF_SETTINGS_BULK_MEMBER_PROVISIONING: "true"
+
+  frontend:
+    image: local/multica-web:all-prs-20260724
