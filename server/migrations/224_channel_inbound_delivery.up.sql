@@ -1,4 +1,6 @@
-CREATE TABLE channel_inbound_delivery (
+-- IF NOT EXISTS keeps this migration safe for self-hosted installations that
+-- temporarily deployed PR #5768 with the original 212 migration number.
+CREATE TABLE IF NOT EXISTS channel_inbound_delivery (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     installation_id UUID NOT NULL,
     message_id TEXT NOT NULL,
