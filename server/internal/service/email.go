@@ -21,11 +21,15 @@ import (
 // maxSubjectFieldRunes bounds how much user-controlled text (workspace name,
 // inviter name) can land in an email Subject. Prevents attackers from stuffing
 // a full phishing pitch into a workspace name that gets sent from our domain.
-const maxSubjectFieldRunes = 60
+const (
+	maxSubjectFieldRunes    = 60
+	defaultEmailProductName = "Multica"
+)
 
 type EmailService struct {
 	client          *resend.Client
 	fromEmail       string
+	productName     string
 	smtpHost        string
 	smtpPort        string
 	smtpUsername    string
@@ -125,6 +129,14 @@ func resolveFromEmail(smtpHost string) string {
 	return resendFrom
 }
 
+func resolveEmailProductName() string {
+	name := sanitizeSubjectField(strings.TrimSpace(os.Getenv("EMAIL_PRODUCT_NAME")))
+	if name == "" {
+		return defaultEmailProductName
+	}
+	return name
+}
+
 func (s *EmailService) openSMTPClient() (*smtp.Client, error) {
 	addr := net.JoinHostPort(s.smtpHost, s.smtpPort)
 
@@ -185,6 +197,7 @@ func NewEmailService() *EmailService {
 	smtpPassword := os.Getenv("SMTP_PASSWORD")
 	smtpTLSInsecure := os.Getenv("SMTP_TLS_INSECURE") == "true"
 	from := resolveFromEmail(smtpHost)
+	productName := resolveEmailProductName()
 
 	// EHLO/HELO name, only relevant on the SMTP relay send path. net/smtp defaults
 	// to "localhost", which strict relays (e.g. smtp-relay.gmail.com) reject from a
@@ -240,6 +253,7 @@ func NewEmailService() *EmailService {
 	return &EmailService{
 		client:          client,
 		fromEmail:       from,
+		productName:     productName,
 		smtpHost:        smtpHost,
 		smtpPort:        smtpPort,
 		smtpUsername:    smtpUsername,
@@ -334,30 +348,39 @@ func (s *EmailService) sendSMTP(to, subject, htmlBody string) error {
 	return c.Quit()
 }
 
+func buildVerificationParams(from, to, productName, code string) *resend.SendEmailRequest {
+	subjectProductName := sanitizeSubjectField(productName)
+	if subjectProductName == "" {
+		subjectProductName = defaultEmailProductName
+	}
+	body := fmt.Sprintf(
+		`<div style="font-family: sans-serif; max-width: 400px; margin: 0 auto;">
+			<h2>%s verification code</h2>
+			<p style="font-size: 32px; font-weight: bold; letter-spacing: 8px; margin: 24px 0;">%s</p>
+			<p>This code expires in 10 minutes.</p>
+			<p style="color: #666; font-size: 14px;">If you didn't request this code, you can safely ignore this email.</p>
+		</div>`, html.EscapeString(subjectProductName), html.EscapeString(code))
+
+	return &resend.SendEmailRequest{
+		From:    from,
+		To:      []string{to},
+		Subject: fmt.Sprintf("Your %s verification code", subjectProductName),
+		Html:    body,
+	}
+}
+
 // SendVerificationCode sends a one-time login code. The code is server-generated
 // (6-digit numeric) so no user-controlled text reaches the email body here.
 // Delivery priority: SMTP relay → Resend API → DEV stdout.
 func (s *EmailService) SendVerificationCode(to, code string) error {
-	body := fmt.Sprintf(
-		`<div style="font-family: sans-serif; max-width: 400px; margin: 0 auto;">
-			<h2>Your verification code</h2>
-			<p style="font-size: 32px; font-weight: bold; letter-spacing: 8px; margin: 24px 0;">%s</p>
-			<p>This code expires in 10 minutes.</p>
-			<p style="color: #666; font-size: 14px;">If you didn't request this code, you can safely ignore this email.</p>
-		</div>`, code)
+	params := buildVerificationParams(s.fromEmail, to, s.productName, code)
 
 	if s.smtpHost != "" {
-		return s.sendSMTP(to, "Your Multica verification code", body)
+		return s.sendSMTP(to, params.Subject, params.Html)
 	}
 	if s.client == nil {
 		fmt.Printf("[DEV] Verification code for %s: %s\n", to, code)
 		return nil
-	}
-	params := &resend.SendEmailRequest{
-		From:    s.fromEmail,
-		To:      []string{to},
-		Subject: "Your Multica verification code",
-		Html:    body,
 	}
 	_, err := s.client.Emails.Send(params)
 	return err
@@ -371,16 +394,20 @@ func (s *EmailService) SendInvitationEmail(to, inviterName, workspaceName, invit
 		appURL = "https://multica.ai"
 	}
 	inviteURL := fmt.Sprintf("%s/invite/%s", appURL, invitationID)
+	productName := s.productName
+	if productName == "" {
+		productName = defaultEmailProductName
+	}
 
 	if s.smtpHost != "" {
-		params := buildInvitationParams(s.fromEmail, to, inviterName, workspaceName, inviteURL)
+		params := buildInvitationParams(s.fromEmail, to, inviterName, workspaceName, inviteURL, productName)
 		return s.sendSMTP(to, params.Subject, params.Html)
 	}
 	if s.client == nil {
 		fmt.Printf("[DEV] Invitation email to %s: %s invited you to %s — %s\n", to, inviterName, workspaceName, inviteURL)
 		return nil
 	}
-	params := buildInvitationParams(s.fromEmail, to, inviterName, workspaceName, inviteURL)
+	params := buildInvitationParams(s.fromEmail, to, inviterName, workspaceName, inviteURL, productName)
 	_, err := s.client.Emails.Send(params)
 	return err
 }
@@ -388,25 +415,30 @@ func (s *EmailService) SendInvitationEmail(to, inviterName, workspaceName, invit
 // buildInvitationParams assembles the email request for an invitation.
 // Separated from SendInvitationEmail so the sanitization behavior is unit-testable
 // without needing to mock the Resend SDK or an SMTP server.
-func buildInvitationParams(from, to, inviterName, workspaceName, inviteURL string) *resend.SendEmailRequest {
+func buildInvitationParams(from, to, inviterName, workspaceName, inviteURL, productName string) *resend.SendEmailRequest {
 	safeWorkspace := html.EscapeString(workspaceName)
 	safeInviter := html.EscapeString(inviterName)
 	subjectInviter := sanitizeSubjectField(inviterName)
 	subjectWorkspace := sanitizeSubjectField(workspaceName)
+	subjectProductName := sanitizeSubjectField(productName)
+	if subjectProductName == "" {
+		subjectProductName = defaultEmailProductName
+	}
+	safeProductName := html.EscapeString(subjectProductName)
 
 	return &resend.SendEmailRequest{
 		From:    from,
 		To:      []string{to},
-		Subject: fmt.Sprintf("%s invited you to %s on Multica", subjectInviter, subjectWorkspace),
+		Subject: fmt.Sprintf("%s invited you to %s on %s", subjectInviter, subjectWorkspace, subjectProductName),
 		Html: fmt.Sprintf(
 			`<div style="font-family: sans-serif; max-width: 480px; margin: 0 auto;">
 				<h2>You're invited to join %s</h2>
-				<p><strong>%s</strong> invited you to collaborate in the <strong>%s</strong> workspace on Multica.</p>
+				<p><strong>%s</strong> invited you to collaborate in the <strong>%s</strong> workspace on %s.</p>
 				<p style="margin: 24px 0;">
 					<a href="%s" style="display: inline-block; padding: 12px 24px; background: #000; color: #fff; text-decoration: none; border-radius: 6px; font-weight: 500;">Accept invitation</a>
 				</p>
 				<p style="color: #666; font-size: 14px;">You'll need to log in to accept or decline the invitation.</p>
-			</div>`, safeWorkspace, safeInviter, safeWorkspace, inviteURL),
+			</div>`, safeWorkspace, safeInviter, safeWorkspace, safeProductName, inviteURL),
 	}
 }
 

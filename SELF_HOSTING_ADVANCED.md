@@ -33,6 +33,7 @@ Multica supports two email backends. `SMTP_HOST` takes priority when set; otherw
 |----------|-------------|
 | `RESEND_API_KEY` | Your Resend API key |
 | `RESEND_FROM_EMAIL` | Sender email address (default: `noreply@multica.ai`) |
+| `EMAIL_PRODUCT_NAME` | Product name shown in verification and invitation emails (default: `Multica`) |
 
 #### Option B: SMTP relay (for self-hosted / on-premise deployments)
 
