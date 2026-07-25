@@ -250,6 +250,32 @@ func TestNewEmailService_FromEmailResolution(t *testing.T) {
 	}
 }
 
+func TestNewEmailService_ProductNameResolution(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		want string
+	}{
+		{name: "defaults to Multica", want: "Multica"},
+		{name: "uses configured name", env: "KnowFlow", want: "KnowFlow"},
+		{name: "trims whitespace", env: "  KnowFlow  ", want: "KnowFlow"},
+		{name: "strips subject controls", env: "Know\r\nFlow", want: "KnowFlow"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("EMAIL_PRODUCT_NAME", tt.env)
+			t.Setenv("RESEND_API_KEY", "")
+			t.Setenv("SMTP_HOST", "")
+
+			s := NewEmailService()
+			if s.productName != tt.want {
+				t.Fatalf("productName = %q, want %q", s.productName, tt.want)
+			}
+		})
+	}
+}
+
 func TestSendSMTPRequiresConfiguredFromEmail(t *testing.T) {
 	s := &EmailService{
 		smtpHost:     "127.0.0.1",
@@ -325,6 +351,7 @@ func TestBuildInvitationParams_EscapesHTMLInBody(t *testing.T) {
 				tt.inviter,
 				tt.workspace,
 				"https://multica.ai/invite/abc-123",
+				"Multica",
 			)
 			for _, needle := range tt.wantInBody {
 				if !strings.Contains(p.Html, needle) {
@@ -347,6 +374,7 @@ func TestBuildInvitationParams_SubjectStripsControls(t *testing.T) {
 		"Alice\r\n",
 		"Acme\t",
 		"https://multica.ai/invite/abc",
+		"Multica",
 	)
 	if strings.ContainsAny(p.Subject, "\r\n\t") {
 		t.Errorf("subject still contains control characters: %q", p.Subject)
@@ -364,6 +392,7 @@ func TestBuildInvitationParams_SubjectNotHTMLEscaped(t *testing.T) {
 		"Alice",
 		"Acme & Co.",
 		"https://multica.ai/invite/abc",
+		"Multica",
 	)
 	if strings.Contains(p.Subject, "&amp;") {
 		t.Errorf("subject should not be HTML-escaped, got %q", p.Subject)
@@ -381,6 +410,7 @@ func TestBuildInvitationParams_SubjectTruncated(t *testing.T) {
 		"Alice",
 		longWorkspace,
 		"https://multica.ai/invite/abc",
+		"Multica",
 	)
 	// Template: "Alice invited you to <ws> on Multica"
 	// ws is capped at maxSubjectFieldRunes; overall subject should also be bounded.
@@ -400,6 +430,7 @@ func TestBuildInvitationParams_ToAndFromPassedThrough(t *testing.T) {
 		"Alice",
 		"Acme",
 		"https://multica.ai/invite/abc",
+		"Multica",
 	)
 	if p.From != "noreply@multica.ai" {
 		t.Errorf("From = %q", p.From)
@@ -409,6 +440,49 @@ func TestBuildInvitationParams_ToAndFromPassedThrough(t *testing.T) {
 	}
 	if !strings.Contains(p.Html, "https://multica.ai/invite/abc") {
 		t.Errorf("body missing invite URL: %s", p.Html)
+	}
+}
+
+func TestBuildInvitationParams_UsesConfiguredProductName(t *testing.T) {
+	p := buildInvitationParams(
+		"support@knowflow.work",
+		"invitee@example.com",
+		"Alice",
+		"Acme",
+		"https://multica.knowflow.work/invite/abc",
+		"KnowFlow",
+	)
+
+	if p.Subject != "Alice invited you to Acme on KnowFlow" {
+		t.Errorf("unexpected subject: %q", p.Subject)
+	}
+	if !strings.Contains(p.Html, "workspace on KnowFlow") {
+		t.Errorf("body missing configured product name: %s", p.Html)
+	}
+	if strings.Contains(p.Subject, "Multica") || strings.Contains(p.Html, "workspace on Multica") {
+		t.Errorf("configured email branding leaked default product name")
+	}
+}
+
+func TestBuildVerificationParams_UsesConfiguredProductName(t *testing.T) {
+	p := buildVerificationParams(
+		"support@knowflow.work",
+		"recipient@example.com",
+		"KnowFlow",
+		"123456",
+	)
+
+	if p.From != "support@knowflow.work" {
+		t.Errorf("From = %q", p.From)
+	}
+	if p.Subject != "Your KnowFlow verification code" {
+		t.Errorf("unexpected subject: %q", p.Subject)
+	}
+	if !strings.Contains(p.Html, "KnowFlow verification code") {
+		t.Errorf("body missing configured product name: %s", p.Html)
+	}
+	if strings.Contains(p.Subject, "Multica") || strings.Contains(p.Html, "Multica") {
+		t.Errorf("configured verification email leaked default product name")
 	}
 }
 
