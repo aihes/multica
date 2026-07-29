@@ -284,6 +284,32 @@ func mediaResourcesFromMessage(lm InboundMessage) []larkMediaResource {
 			sizeBytes: sizeBytes,
 			messageID: lm.MessageID,
 		}}
+	case "file":
+		if payload.FileKey == "" {
+			return nil
+		}
+		return []larkMediaResource{{
+			key:       payload.FileKey,
+			kind:      channel.MsgTypeFile,
+			fetchType: "file",
+			filename:  filename,
+			mimeType:  mimeType,
+			sizeBytes: sizeBytes,
+			messageID: lm.MessageID,
+		}}
+	case "audio":
+		if payload.FileKey == "" {
+			return nil
+		}
+		return []larkMediaResource{{
+			key:       payload.FileKey,
+			kind:      channel.MsgTypeAudio,
+			fetchType: "file",
+			filename:  filename,
+			mimeType:  mimeType,
+			sizeBytes: sizeBytes,
+			messageID: lm.MessageID,
+		}}
 	default:
 		return nil
 	}
@@ -352,6 +378,8 @@ func mediaFilename(lm InboundMessage, res larkMediaResource, got DownloadedResou
 		prefix = "feishu-image"
 	case channel.MsgTypeVideo:
 		prefix = "feishu-video"
+	case channel.MsgTypeAudio:
+		prefix = "feishu-audio"
 	}
 	return prefix + "-" + safePathSegment(lm.MessageID) + mediaExtension(contentType)
 }

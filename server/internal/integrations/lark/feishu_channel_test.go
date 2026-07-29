@@ -572,6 +572,77 @@ func TestFeishuMediaResolver_AttachesVideoMediaRef(t *testing.T) {
 	}
 }
 
+func TestFeishuMediaResolver_AttachesFileAndAudioMediaRefs(t *testing.T) {
+	tests := []struct {
+		name        string
+		messageType string
+		body        string
+		content     string
+		contentType string
+		filename    string
+		wantType    channel.MsgType
+	}{
+		{
+			name:        "file",
+			messageType: "file",
+			body:        "[File]",
+			content:     `{"file_key":"file_document","file_name":"brief.pdf"}`,
+			contentType: "application/pdf",
+			filename:    "brief.pdf",
+			wantType:    channel.MsgTypeFile,
+		},
+		{
+			name:        "audio",
+			messageType: "audio",
+			body:        "[Audio]",
+			content:     `{"file_key":"file_audio","file_name":"meeting.opus"}`,
+			contentType: "audio/opus",
+			filename:    "meeting.opus",
+			wantType:    channel.MsgTypeAudio,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sender := &fakeSender{downloaded: DownloadedResource{
+				Data:        []byte(tt.name),
+				ContentType: tt.contentType,
+				Filename:    tt.filename,
+				SizeBytes:   int64(len(tt.name)),
+			}}
+			storage := &fakeMediaStorage{}
+			ledger := &fakeMediaLedger{}
+			resolver := NewFeishuMediaResolver(sender, fakeCreds{secret: "plain"}, storage, ledger, newDiscardLogger())
+			lm := InboundMessage{
+				MessageID:   "om_" + tt.name,
+				MessageType: tt.messageType,
+				Body:        tt.body,
+				Content:     tt.content,
+			}
+
+			got := resolver.ResolveMedia(context.Background(), testMediaInstallation(t), engine.ResolvedIdentity{},
+				uuidFromString(t, "22222222-2222-2222-2222-222222222222"),
+				uuidFromString(t, "33333333-3333-4333-8333-333333333333"),
+				channelMessageFromLark(lm))
+
+			if len(sender.downloadCalls) != 1 {
+				t.Fatalf("download calls = %d, want 1", len(sender.downloadCalls))
+			}
+			call := sender.downloadCalls[0]
+			if call.MessageID != lm.MessageID || call.Type != "file" {
+				t.Fatalf("download params wrong: %+v", call)
+			}
+			if len(got.MediaRefs) != 1 {
+				t.Fatalf("media refs = %+v, want 1", got.MediaRefs)
+			}
+			ref := got.MediaRefs[0]
+			if ref.Type != tt.wantType || ref.Filename != tt.filename || ref.MimeType != tt.contentType {
+				t.Fatalf("media ref wrong: %+v", ref)
+			}
+		})
+	}
+}
+
 func TestFeishuMediaResolver_RetryReusesObjectKey(t *testing.T) {
 	sender := &fakeSender{downloaded: DownloadedResource{
 		Data:        []byte{1, 2, 3},
