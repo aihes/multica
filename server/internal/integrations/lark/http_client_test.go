@@ -1088,7 +1088,11 @@ func TestHTTPClient_SendBindingPromptCard_HappyPath(t *testing.T) {
 		writeJSON(w, map[string]any{"code": 0, "data": map[string]string{"message_id": "om_bind"}})
 	})
 
-	c := newTestClient(fake, time.Now)
+	c := NewHTTPAPIClient(HTTPClientConfig{
+		BaseURL:          fake.URL(),
+		ChannelBrandName: "  KnowFlow  ",
+		Now:              time.Now,
+	}).(*httpAPIClient)
 	if err := c.SendBindingPromptCard(context.Background(), BindingPromptParams{
 		InstallationID: testCreds(),
 		OpenID:         OpenID("ou_user_1"),
@@ -1104,6 +1108,12 @@ func TestHTTPClient_SendBindingPromptCard_HappyPath(t *testing.T) {
 	}
 	if !strings.Contains(capturedBody["content"], "去绑定") {
 		t.Errorf("binding card should carry the localized CTA: %q", capturedBody["content"])
+	}
+	if !strings.Contains(capturedBody["content"], `"content":"KnowFlow"`) {
+		t.Errorf("binding card should use the configured channel brand in its title: %q", capturedBody["content"])
+	}
+	if !strings.Contains(capturedBody["content"], "绑定 KnowFlow 账户") {
+		t.Errorf("binding card should use the configured channel brand in its body: %q", capturedBody["content"])
 	}
 }
 
@@ -1501,7 +1511,7 @@ func TestHTTPClient_TokenExpire_ClampedToSafety(t *testing.T) {
 }
 
 func TestBindingPromptTemplate_Shape(t *testing.T) {
-	raw, err := bindingPromptTemplate("https://multica.test/bind?token=abc")
+	raw, err := bindingPromptTemplate("https://multica.test/bind?token=abc", "KnowFlow")
 	if err != nil {
 		t.Fatalf("template: %v", err)
 	}
@@ -1532,6 +1542,30 @@ func TestBindingPromptTemplate_Shape(t *testing.T) {
 	btn, _ := actions[0].(map[string]any)
 	if btn["url"] != "https://multica.test/bind?token=abc" {
 		t.Errorf("button url: got %v", btn["url"])
+	}
+	header, _ := doc["header"].(map[string]any)
+	title, _ := header["title"].(map[string]any)
+	if title["content"] != "KnowFlow" {
+		t.Errorf("header title: got %v want KnowFlow", title["content"])
+	}
+	body, _ := elements[0].(map[string]any)
+	text, _ := body["text"].(map[string]any)
+	bodyText, _ := text["content"].(string)
+	if !strings.Contains(bodyText, "绑定 KnowFlow 账户") {
+		t.Errorf("body should use configured channel brand: %v", text["content"])
+	}
+}
+
+func TestBindingPromptTemplate_DefaultBrand(t *testing.T) {
+	raw, err := bindingPromptTemplate("https://multica.test/bind", "   ")
+	if err != nil {
+		t.Fatalf("template: %v", err)
+	}
+	if !strings.Contains(raw, `"content":"Multica"`) {
+		t.Errorf("empty channel brand should use Multica: %q", raw)
+	}
+	if !strings.Contains(raw, "绑定 Multica 账户") {
+		t.Errorf("body should use the default channel brand: %q", raw)
 	}
 }
 
