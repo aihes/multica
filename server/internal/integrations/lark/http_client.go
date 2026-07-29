@@ -34,6 +34,10 @@ import (
 // never present a token that's about to lapse mid-flight.
 
 const (
+	// defaultChannelBrandName preserves Multica's upstream product name when
+	// self-hosted deployments do not provide an explicit channel brand.
+	defaultChannelBrandName = "Multica"
+
 	// defaultLarkBaseURL is the mainland 飞书 open-platform host. It is the
 	// fallback host for an installation whose region is feishu (or unset);
 	// Region.OpenPlatformBaseURL maps region=lark to open.larksuite.com.
@@ -79,6 +83,10 @@ type HTTPClientConfig struct {
 	// stripped.
 	BaseURL string
 
+	// ChannelBrandName is the deployment's user-facing product name in
+	// channel-owned cards. Empty defaults to Multica.
+	ChannelBrandName string
+
 	// HTTPClient is the transport used for every outbound call. Tests
 	// substitute an *http.Client whose Transport routes to an
 	// httptest.Server. Empty defaults to a fresh http.Client with
@@ -101,6 +109,10 @@ func (c HTTPClientConfig) withDefaults() HTTPClientConfig {
 	// non-empty BaseURL (MULTICA_LARK_HTTP_BASE_URL, or an httptest URL
 	// in tests) forces every region to that host.
 	c.BaseURL = strings.TrimRight(c.BaseURL, "/")
+	c.ChannelBrandName = strings.TrimSpace(c.ChannelBrandName)
+	if c.ChannelBrandName == "" {
+		c.ChannelBrandName = defaultChannelBrandName
+	}
 	if c.HTTPClient == nil {
 		c.HTTPClient = &http.Client{Timeout: defaultRequestTimeout}
 	}
@@ -443,7 +455,7 @@ func (c *httpAPIClient) SendBindingPromptCard(ctx context.Context, p BindingProm
 	if p.BindURL == "" {
 		return errors.New("lark http client: missing bind url")
 	}
-	cardJSON, err := bindingPromptTemplate(p.BindURL)
+	cardJSON, err := bindingPromptTemplate(p.BindURL, c.cfg.ChannelBrandName)
 	if err != nil {
 		return fmt.Errorf("lark http client: render binding prompt: %w", err)
 	}
@@ -1033,19 +1045,23 @@ func truncate(s string, n int) string {
 // evolve independently of the streaming-status cards the Patcher
 // renders — they have different lifecycles (binding card is one-shot,
 // status cards are patched in place).
-func bindingPromptTemplate(bindURL string) (string, error) {
+func bindingPromptTemplate(bindURL, channelBrandName string) (string, error) {
+	channelBrandName = strings.TrimSpace(channelBrandName)
+	if channelBrandName == "" {
+		channelBrandName = defaultChannelBrandName
+	}
 	doc := map[string]any{
 		"config": map[string]any{"wide_screen_mode": true},
 		"header": map[string]any{
 			"template": "blue",
-			"title":    map[string]any{"tag": "plain_text", "content": "Multica"},
+			"title":    map[string]any{"tag": "plain_text", "content": channelBrandName},
 		},
 		"elements": []any{
 			map[string]any{
 				"tag": "div",
 				"text": map[string]any{
 					"tag":     "lark_md",
-					"content": "你还没有绑定 Multica 账户。点击下方按钮完成绑定后即可使用此 Agent。",
+					"content": fmt.Sprintf("你还没有绑定 %s 账户。点击下方按钮完成绑定后即可使用此 Agent。", channelBrandName),
 				},
 			},
 			map[string]any{

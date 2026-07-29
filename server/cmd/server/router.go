@@ -314,8 +314,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// installation onto one host — a proxy, a mock for tests, or
 				// a single-cloud staging setup.
 				larkClient := lark.NewHTTPAPIClient(lark.HTTPClientConfig{
-					BaseURL: strings.TrimSpace(os.Getenv("MULTICA_LARK_HTTP_BASE_URL")),
-					Logger:  slog.Default(),
+					BaseURL:          strings.TrimSpace(os.Getenv("MULTICA_LARK_HTTP_BASE_URL")),
+					ChannelBrandName: strings.TrimSpace(os.Getenv("MULTICA_CHANNEL_BRAND_NAME")),
+					Logger:           slog.Default(),
 				})
 				h.LarkAPIClient = larkClient
 

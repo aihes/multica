@@ -112,6 +112,7 @@ services:
       # installs to region=lark on first boot, then you can clear them.
       # See docs/lark-bot-integration.
       MULTICA_LARK_SECRET_KEY: ${MULTICA_LARK_SECRET_KEY:-}
+      MULTICA_CHANNEL_BRAND_NAME: ${MULTICA_CHANNEL_BRAND_NAME:-}
       MULTICA_LARK_HTTP_BASE_URL: ${MULTICA_LARK_HTTP_BASE_URL:-}
       MULTICA_LARK_CALLBACK_BASE_URL: ${MULTICA_LARK_CALLBACK_BASE_URL:-}
       # Slack bot integration. MULTICA_SLACK_SECRET_KEY is the opt-in: unset =
