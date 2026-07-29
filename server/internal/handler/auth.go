@@ -38,7 +38,11 @@ func (e SignupError) Error() string {
 var ErrSignupProhibited = SignupError{Message: "user registration is disabled on this self-hosted instance"}
 var ErrEmailNotAllowed = SignupError{Message: "email address or domain not allowed on this instance"}
 
-const devVerificationCodeEnv = "MULTICA_DEV_VERIFICATION_CODE"
+const (
+	devVerificationCodeEnv        = "MULTICA_DEV_VERIFICATION_CODE"
+	experienceVerificationCodeEnv = "MULTICA_EXPERIENCE_VERIFICATION_CODE"
+	experienceEmailsEnv           = "MULTICA_EXPERIENCE_EMAILS"
+)
 
 // supportedLanguages mirrors `SUPPORTED_LOCALES` in packages/core/i18n/types.ts.
 // Keep both lists in sync when adding a locale — the user-controlled `language`
@@ -131,6 +135,33 @@ func isDevVerificationCode(code string) bool {
 	}
 
 	return subtle.ConstantTimeCompare([]byte(code), []byte(devCode)) == 1
+}
+
+// isExperienceVerificationEnabledForEmail reports whether the deployment has
+// explicitly enabled a fixed verification code for this exact email address.
+// Unlike the development shortcut, this can be used while APP_ENV=production,
+// so it is deliberately scoped to an allowlist instead of every account.
+func isExperienceVerificationEnabledForEmail(email string) bool {
+	fixedCode := strings.TrimSpace(os.Getenv(experienceVerificationCodeEnv))
+	if !isSixDigitCode(fixedCode) {
+		return false
+	}
+
+	email = strings.ToLower(strings.TrimSpace(email))
+	for _, configuredEmail := range strings.Split(os.Getenv(experienceEmailsEnv), ",") {
+		if email != "" && strings.EqualFold(email, strings.TrimSpace(configuredEmail)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isExperienceVerificationCode(email, code string) bool {
+	if !isExperienceVerificationEnabledForEmail(email) {
+		return false
+	}
+	fixedCode := strings.TrimSpace(os.Getenv(experienceVerificationCodeEnv))
+	return subtle.ConstantTimeCompare([]byte(code), []byte(fixedCode)) == 1
 }
 
 func isProductionEnv() bool {
@@ -335,10 +366,15 @@ func (h *Handler) SendCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.EmailService.SendVerificationCode(email, code); err != nil {
-		slog.Error("failed to send verification code", "email", email, "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to send verification code")
-		return
+	// A deliberately allowlisted experience account uses a fixed code and does
+	// not need an email delivery backend. Keep the response identical so the
+	// public endpoint does not reveal whether an address is an experience user.
+	if !isExperienceVerificationEnabledForEmail(email) {
+		if err := h.EmailService.SendVerificationCode(email, code); err != nil {
+			slog.Error("failed to send verification code", "email", email, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to send verification code")
+			return
+		}
 	}
 
 	// Best-effort cleanup of expired codes
@@ -368,8 +404,8 @@ func (h *Handler) VerifyCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isDevCode := isDevVerificationCode(code)
-	if !isDevCode && subtle.ConstantTimeCompare([]byte(code), []byte(dbCode.Code)) != 1 {
+	isConfiguredCode := isDevVerificationCode(code) || isExperienceVerificationCode(email, code)
+	if !isConfiguredCode && subtle.ConstantTimeCompare([]byte(code), []byte(dbCode.Code)) != 1 {
 		_ = h.Queries.IncrementVerificationCodeAttempts(r.Context(), dbCode.ID)
 		writeError(w, http.StatusBadRequest, "invalid or expired code")
 		return
