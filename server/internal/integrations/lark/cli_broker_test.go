@@ -223,6 +223,93 @@ func TestCLIBrokerBlocksDocumentCommandUntilCurrentSenderAuthorizes(t *testing.T
 	}
 }
 
+func TestCLIBrokerBlocksBaseCommandUntilCurrentSenderAuthorizes(t *testing.T) {
+	var baseCalls int
+	runner := &recordingBrokerRunner{
+		result: func(args []string) (string, string, int, error) {
+			if len(args) > 0 && args[0] == "whoami" {
+				return `{"profile":"multica","appId":"cli_test","identity":"user","available":false,"tokenStatus":"missing"}`, "", 0, nil
+			}
+			if len(args) > 0 && args[0] == "base" {
+				baseCalls++
+			}
+			return `{"ok":true}`, "", 0, nil
+		},
+	}
+	broker, err := NewCLIBroker(CLIBrokerConfig{
+		BinaryPath: os.Args[0],
+		StateRoot:  t.TempDir(),
+		Runner:     runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := CLIBrokerIdentity{
+		InstallationID: brokerUUID("11111111-1111-4111-8111-111111111111"),
+		MulticaUserID:  brokerUUID("22222222-2222-4222-8222-222222222222"),
+		ChannelUserID:  "ou_sender",
+		AppID:          "cli_test",
+		AppSecret:      "server-secret",
+		Region:         "feishu",
+	}
+	_, err = broker.Execute(context.Background(), identity, CLIBrokerRequest{
+		Args: []string{"base", "+table-list", "--base-token", "bas_test"},
+	})
+	if !errors.Is(err, ErrCLIBrokerUserAuthorization) {
+		t.Fatalf("error = %v, want authorization sentinel", err)
+	}
+	if baseCalls != 0 {
+		t.Fatalf("Base command ran %d times before sender authorization", baseCalls)
+	}
+}
+
+func TestCLIBrokerExecutesBaseAsAttestedUser(t *testing.T) {
+	runner := &recordingBrokerRunner{
+		result: func(args []string) (string, string, int, error) {
+			if len(args) > 0 && args[0] == "whoami" {
+				return `{"profile":"multica","appId":"cli_test","identity":"user","available":true,"onBehalfOf":{"openId":"ou_sender"}}`, "", 0, nil
+			}
+			return `{"base":{"token":"bas_created"}}`, "", 0, nil
+		},
+	}
+	broker, err := NewCLIBroker(CLIBrokerConfig{
+		BinaryPath: os.Args[0],
+		StateRoot:  t.TempDir(),
+		Runner:     runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := CLIBrokerIdentity{
+		InstallationID: brokerUUID("11111111-1111-4111-8111-111111111111"),
+		MulticaUserID:  brokerUUID("22222222-2222-4222-8222-222222222222"),
+		ChannelUserID:  "ou_sender",
+		AppID:          "cli_test",
+		AppSecret:      "server-secret",
+		Region:         "feishu",
+	}
+	result, err := broker.Execute(context.Background(), identity, CLIBrokerRequest{
+		Args: []string{
+			"base", "+base-create", "--name", "Broker test",
+			"--table-name", "Tasks",
+			"--fields", `[{"name":"Title","type":"text"}]`,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.OK {
+		t.Fatalf("unexpected result: %#v", result)
+	}
+	commandCall := runner.calls[len(runner.calls)-1]
+	joined := strings.Join(commandCall.args, " ")
+	for _, required := range []string{"base +base-create", "--as user", "--format json", "--profile " + cliBrokerProfileName} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("server-controlled Base flag %q missing from %q", required, joined)
+		}
+	}
+}
+
 func TestValidateCLIBrokerCommandSecurityBoundary(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -280,6 +367,41 @@ func TestValidateCLIBrokerCommandSecurityBoundary(t *testing.T) {
 			req:     CLIBrokerRequest{Args: []string{"drive", "+delete", "--token", "x"}},
 			wantErr: "only drive",
 		},
+		{
+			name:    "destructive base command",
+			req:     CLIBrokerRequest{Args: []string{"base", "+record-delete", "--base-token", "bas_x", "--table-id", "tbl_x"}},
+			wantErr: "not allowed",
+		},
+		{
+			name:    "base record update",
+			req:     CLIBrokerRequest{Args: []string{"base", "+record-upsert", "--base-token", "bas_x", "--table-id", "tbl_x", "--record-id", "rec_x", "--json", `{"Name":"changed"}`}},
+			wantErr: "updating an existing",
+		},
+		{
+			name:    "base local json file",
+			req:     CLIBrokerRequest{Args: []string{"base", "+record-batch-create", "--base-token", "bas_x", "--table-id", "tbl_x", "--json", "@records.json"}},
+			wantErr: "local file paths",
+		},
+		{
+			name:    "base identity override",
+			req:     CLIBrokerRequest{Args: []string{"base", "+table-list", "--base-token", "bas_x", "--as", "bot"}},
+			wantErr: "controlled by the server",
+		},
+		{
+			name:    "base permissions",
+			req:     CLIBrokerRequest{Args: []string{"base", "+advperm-enable", "--base-token", "bas_x"}},
+			wantErr: "not allowed",
+		},
+		{
+			name:    "invalid base schema",
+			req:     CLIBrokerRequest{Args: []string{"base", "+base-create", "--name", "Test", "--fields", `{"not":"an array"}`}},
+			wantErr: "JSON array",
+		},
+		{
+			name:    "oversized base batch count",
+			req:     CLIBrokerRequest{Args: []string{"base", "+record-batch-create", "--base-token", "bas_x", "--table-id", "tbl_x", "--json", `{"create_records":[]}`}},
+			wantErr: "1 to 200",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -300,6 +422,18 @@ func TestValidateCLIBrokerCommandAllowsDeviceAuthAndSafeDocs(t *testing.T) {
 		{Args: []string{"docs", "+update", "--doc", "docx_x", "--command", "append", "--content", "-"}, Stdin: "body"},
 		{Args: []string{"drive", "+inspect", "--url", "https://example.feishu.cn/docx/x"}},
 		{Args: []string{"skills", "read", "lark-doc", "references/lark-doc-fetch.md"}},
+		{Args: []string{"skills", "read", "lark-base", "references/lark-base-field-json.md"}},
+		{Args: []string{"base", "+base-create", "--name", "Test", "--table-name", "Tasks", "--fields", `[{"name":"Title","type":"text"}]`}},
+		{Args: []string{"base", "+table-create", "--base-token", "bas_x", "--name", "Contacts", "--fields", `[{"name":"Name","type":"text"}]`}},
+		{Args: []string{"base", "+field-create", "--base-token", "bas_x", "--table-id", "tbl_x", "--json", `{"name":"Status","type":"text"}`}},
+		{Args: []string{"base", "+record-upsert", "--base-token", "bas_x", "--table-id", "tbl_x", "--json", `{"Title":"First"}`}},
+		{Args: []string{"base", "+record-batch-create", "--base-token", "bas_x", "--table-id", "tbl_x", "--json", `{"create_records":[{"Title":"A"},{"Title":"B"}]}`}},
+		{Args: []string{"base", "+url-resolve", "--url", "https://example.feishu.cn/base/bas_x"}},
+		{Args: []string{"base", "+base-get", "--base-token", "bas_x"}},
+		{Args: []string{"base", "+table-list", "--base-token", "bas_x"}},
+		{Args: []string{"base", "+field-list", "--base-token", "bas_x", "--table-id", "tbl_x"}},
+		{Args: []string{"base", "+record-list", "--base-token", "bas_x", "--table-id", "tbl_x", "--filter-json", `{"logic":"and","conditions":[]}`, "--sort-json", `[{"field":"Title","desc":false}]`}},
+		{Args: []string{"base", "+record-search", "--base-token", "bas_x", "--table-id", "tbl_x", "--keyword", "First", "--search-field", "Title"}},
 	} {
 		if _, _, err := validateCLIBrokerCommand(req); err != nil {
 			t.Fatalf("%v rejected: %v", req.Args, err)

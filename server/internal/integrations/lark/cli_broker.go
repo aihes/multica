@@ -300,7 +300,7 @@ func commandRequiresAuthorizedUser(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "whoami", "docs", "drive":
+	case "whoami", "docs", "drive", "base":
 		return true
 	case "auth":
 		return len(args) > 1 && args[1] != "login"
@@ -523,6 +523,16 @@ func validateCLIBrokerCommand(req CLIBrokerRequest) ([]string, time.Duration, er
 			return nil, 0, err
 		}
 		return append(args, "--as", "user", "--format", "json"), 35 * time.Second, nil
+	case "base":
+		write, err := validateBaseCommand(args, req.Stdin)
+		if err != nil {
+			return nil, 0, err
+		}
+		timeout := 45 * time.Second
+		if write {
+			timeout = 65 * time.Second
+		}
+		return append(args, "--as", "user", "--format", "json"), timeout, nil
 	default:
 		return nil, 0, fmt.Errorf("lark-cli broker: command %q is not allowed", args[0])
 	}
@@ -532,8 +542,8 @@ func validateSkillsCommand(args []string) error {
 	if len(args) < 3 || args[1] != "read" {
 		return errors.New("lark-cli broker: only skills read is allowed")
 	}
-	if args[2] != "lark-shared" && args[2] != "lark-doc" && args[2] != "lark-drive" {
-		return errors.New("lark-cli broker: only the shared, document, and drive skills are allowed")
+	if args[2] != "lark-shared" && args[2] != "lark-doc" && args[2] != "lark-drive" && args[2] != "lark-base" {
+		return errors.New("lark-cli broker: only the shared, document, drive, and Base skills are allowed")
 	}
 	for _, arg := range args[2:] {
 		if strings.Contains(arg, "..") || strings.HasPrefix(arg, "/") {
@@ -621,6 +631,217 @@ func validateDriveCommand(args []string) error {
 		}
 	}
 	return nil
+}
+
+func validateBaseCommand(args []string, stdin string) (bool, error) {
+	if len(args) < 2 {
+		return false, errors.New("lark-cli broker: base subcommand is required")
+	}
+	if stdin != "" {
+		return false, errors.New("lark-cli broker: stdin is not accepted for Base commands")
+	}
+
+	readCommands := map[string]struct{}{
+		"+url-resolve":          {},
+		"+title-resolve":        {},
+		"+base-get":             {},
+		"+base-block-list":      {},
+		"+table-list":           {},
+		"+table-get":            {},
+		"+field-list":           {},
+		"+field-get":            {},
+		"+field-search-options": {},
+		"+record-list":          {},
+		"+record-get":           {},
+		"+record-search":        {},
+	}
+	writeCommands := map[string]struct{}{
+		"+base-create":         {},
+		"+table-create":        {},
+		"+field-create":        {},
+		"+record-upsert":       {},
+		"+record-batch-create": {},
+	}
+
+	subcommand := args[1]
+	_, read := readCommands[subcommand]
+	_, write := writeCommands[subcommand]
+	if !read && !write {
+		return false, fmt.Errorf("lark-cli broker: base %q is not allowed", subcommand)
+	}
+	if hasFlag(args, "--format") {
+		return false, errors.New("lark-cli broker: flag --format is controlled by the server")
+	}
+
+	switch subcommand {
+	case "+base-create":
+		if hasFlag(args, "--json") {
+			return false, errors.New("lark-cli broker: output flag --json is controlled by the server")
+		}
+		if err := validateOptionalJSONArrayFlag(args, "--fields"); err != nil {
+			return false, err
+		}
+	case "+table-create":
+		if hasFlag(args, "--json") {
+			return false, errors.New("lark-cli broker: output flag --json is controlled by the server")
+		}
+		if err := validateOptionalJSONArrayFlag(args, "--fields"); err != nil {
+			return false, err
+		}
+		if err := validateOptionalJSONObjectOrArrayFlag(args, "--view"); err != nil {
+			return false, err
+		}
+	case "+field-create":
+		if err := validateRequiredJSONObjectFlag(args, "--json"); err != nil {
+			return false, err
+		}
+	case "+record-upsert":
+		// The initial Base capability is additive: it may create records but
+		// may not edit an existing record by supplying --record-id.
+		if hasFlag(args, "--record-id") {
+			return false, errors.New("lark-cli broker: updating an existing Base record is not allowed")
+		}
+		if err := validateRequiredJSONObjectFlag(args, "--json"); err != nil {
+			return false, err
+		}
+	case "+record-batch-create":
+		value, err := requiredFlagValue(args, "--json")
+		if err != nil {
+			return false, err
+		}
+		var payload struct {
+			CreateRecords []map[string]any `json:"create_records"`
+		}
+		if err := json.Unmarshal([]byte(value), &payload); err != nil {
+			return false, errors.New("lark-cli broker: --json must be a valid Base batch-create object")
+		}
+		if len(payload.CreateRecords) < 1 || len(payload.CreateRecords) > 200 {
+			return false, errors.New("lark-cli broker: Base batch create requires 1 to 200 records")
+		}
+	case "+record-list":
+		if hasFlag(args, "--json") {
+			return false, errors.New("lark-cli broker: output flag --json is controlled by the server")
+		}
+		if err := validateOptionalJSONObjectFlag(args, "--filter-json"); err != nil {
+			return false, err
+		}
+		if err := validateOptionalJSONArrayOrWrappedSortFlag(args, "--sort-json"); err != nil {
+			return false, err
+		}
+	case "+record-search":
+		if hasFlag(args, "--json") {
+			if err := validateRequiredJSONObjectFlag(args, "--json"); err != nil {
+				return false, err
+			}
+		}
+		if err := validateOptionalJSONObjectFlag(args, "--filter-json"); err != nil {
+			return false, err
+		}
+		if err := validateOptionalJSONArrayOrWrappedSortFlag(args, "--sort-json"); err != nil {
+			return false, err
+		}
+	default:
+		if hasFlag(args, "--json") {
+			return false, errors.New("lark-cli broker: output flag --json is controlled by the server")
+		}
+	}
+	return write, nil
+}
+
+func requiredFlagValue(args []string, name string) (string, error) {
+	for i, arg := range args {
+		if arg == name {
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+				return "", fmt.Errorf("lark-cli broker: %s requires a value", name)
+			}
+			return args[i+1], nil
+		}
+		if strings.HasPrefix(arg, name+"=") {
+			value := strings.TrimPrefix(arg, name+"=")
+			if value == "" {
+				return "", fmt.Errorf("lark-cli broker: %s requires a value", name)
+			}
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("lark-cli broker: %s is required", name)
+}
+
+func validateRequiredJSONObjectFlag(args []string, name string) error {
+	value, err := requiredFlagValue(args, name)
+	if err != nil {
+		return err
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(value), &payload); err != nil || payload == nil {
+		return fmt.Errorf("lark-cli broker: %s must be a valid JSON object", name)
+	}
+	return nil
+}
+
+func validateOptionalJSONObjectFlag(args []string, name string) error {
+	if !hasFlag(args, name) {
+		return nil
+	}
+	return validateRequiredJSONObjectFlag(args, name)
+}
+
+func validateOptionalJSONArrayFlag(args []string, name string) error {
+	if !hasFlag(args, name) {
+		return nil
+	}
+	value, err := requiredFlagValue(args, name)
+	if err != nil {
+		return err
+	}
+	var payload []any
+	if err := json.Unmarshal([]byte(value), &payload); err != nil || payload == nil {
+		return fmt.Errorf("lark-cli broker: %s must be a valid JSON array", name)
+	}
+	return nil
+}
+
+func validateOptionalJSONObjectOrArrayFlag(args []string, name string) error {
+	if !hasFlag(args, name) {
+		return nil
+	}
+	value, err := requiredFlagValue(args, name)
+	if err != nil {
+		return err
+	}
+	var payload any
+	if err := json.Unmarshal([]byte(value), &payload); err != nil {
+		return fmt.Errorf("lark-cli broker: %s must be valid JSON", name)
+	}
+	switch payload.(type) {
+	case map[string]any, []any:
+		return nil
+	default:
+		return fmt.Errorf("lark-cli broker: %s must be a JSON object or array", name)
+	}
+}
+
+func validateOptionalJSONArrayOrWrappedSortFlag(args []string, name string) error {
+	if !hasFlag(args, name) {
+		return nil
+	}
+	value, err := requiredFlagValue(args, name)
+	if err != nil {
+		return err
+	}
+	var payload any
+	if err := json.Unmarshal([]byte(value), &payload); err != nil {
+		return fmt.Errorf("lark-cli broker: %s must be valid JSON", name)
+	}
+	switch typed := payload.(type) {
+	case []any:
+		return nil
+	case map[string]any:
+		if _, ok := typed["sort_config"]; ok {
+			return nil
+		}
+	}
+	return fmt.Errorf("lark-cli broker: %s must be a JSON array or contain sort_config", name)
 }
 
 func hasFlag(args []string, name string) bool {

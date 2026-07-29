@@ -171,6 +171,42 @@ func TestLarkDocumentsSkillUsesCredentialBrokerOnly(t *testing.T) {
 	}
 }
 
+func TestLarkBaseSkillUsesAdditiveCredentialBrokerOnly(t *testing.T) {
+	skill, ok := findSkill(t, "multica-lark-base")
+	if !ok {
+		return
+	}
+	fm, body, _ := splitFrontmatter(skill.Content)
+	if got := strings.TrimSpace(fm["allowed-tools"]); got != "Bash(lark-cli *)" {
+		t.Errorf("allowed-tools = %q, want task-scoped Lark broker access", got)
+	}
+	for _, required := range []string{
+		"lark-cli skills read lark-base",
+		"lark-cli base +base-create",
+		"lark-cli base +table-create",
+		"lark-cli base +field-create",
+		"lark-cli base +record-upsert",
+		"lark-cli base +record-list",
+		"App Secret",
+		"never available in this workspace",
+		"This capability is deliberately additive and read-oriented",
+	} {
+		if !strings.Contains(body, required) {
+			t.Errorf("lark Base skill missing %q", required)
+		}
+	}
+	for _, forbidden := range []string{
+		"lark-cli config init",
+		"LARK_CLI_APP_SECRET",
+		"LARK_CLI_USER_ACCESS_TOKEN_FILE",
+		"lark-cli api ",
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("lark Base skill teaches a credential-exposing path %q", forbidden)
+		}
+	}
+}
+
 // TestMentioningSkillTeachesTheParserContract is the eval that gives the skill
 // its value: it proves the skill teaches exactly what util.ParseMentions
 // enforces. The skill's "Incorrect" examples must parse to nothing (the

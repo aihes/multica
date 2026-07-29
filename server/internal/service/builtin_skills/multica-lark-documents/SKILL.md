@@ -91,6 +91,9 @@ Safe update operations are `append`, non-empty `str_replace`,
 move, history revert, raw API, profile/config access, `--yes`, local file paths,
 mail, calendar, contacts, and arbitrary IM operations are intentionally blocked.
 
+Feishu Base (多维表格) creation and reads are documented separately in the
+`multica-lark-base` skill. Use that skill instead of guessing Base commands.
+
 If the broker rejects a command, do not work around it with curl, another
 lark-cli binary, token files, environment inspection, or raw OpenAPI calls.
 Explain the unsupported operation and ask for a product capability extension.
