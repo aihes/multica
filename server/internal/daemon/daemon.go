@@ -4848,6 +4848,10 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			taskLog.Warn("lark-cli task shim unavailable", "error", shimErr)
 		} else if shimDir != "" {
 			pathEntries = append([]string{shimDir}, pathEntries...)
+			// Preserve the task shim when Codex executes tools through
+			// `/bin/bash -lc`; login shells may otherwise reset PATH and expose
+			// a host lark-cli that is not bound to this task's broker identity.
+			agentEnv["BASH_ENV"] = filepath.Join(shimDir, agentLarkCLIBashEnvFile)
 		}
 		pathEntries = append(pathEntries, os.Getenv("PATH"))
 		agentEnv["PATH"] = strings.Join(pathEntries, string(os.PathListSeparator))
@@ -6231,7 +6235,7 @@ func isBlockedEnvKey(key string) bool {
 		return true
 	}
 	switch upper {
-	case "HOME", "PATH", "USER", "SHELL", "TERM", "TMPDIR", "TMP", "TEMP", "CODEX_HOME", "CURSOR_DATA_DIR", execenv.CursorMcpAuthSourceEnv, "OPENCLAW_CONFIG_PATH", "OPENCLAW_INCLUDE_ROOTS":
+	case "HOME", "PATH", "BASH_ENV", "USER", "SHELL", "TERM", "TMPDIR", "TMP", "TEMP", "CODEX_HOME", "CURSOR_DATA_DIR", execenv.CursorMcpAuthSourceEnv, "OPENCLAW_CONFIG_PATH", "OPENCLAW_INCLUDE_ROOTS":
 		return true
 	}
 	return false
