@@ -4840,7 +4840,17 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// multica binary so that `multica` commands in the agent always resolve.
 	if selfBin, err := resolveSelfExecutable(); err == nil {
 		binDir := filepath.Dir(selfBin)
-		agentEnv["PATH"] = binDir + string(os.PathListSeparator) + os.Getenv("PATH")
+		pathEntries := []string{binDir}
+		// A Feishu-backed task also receives a credential-free lark-cli shim.
+		// The shim delegates to `multica lark`; raw OAuth tokens stay in the
+		// API host's private, persistent profile and never enter agentEnv.
+		if shimDir, shimErr := installAgentLarkCLIShim(taskTempDir, selfBin, task.ChatChannelType); shimErr != nil {
+			taskLog.Warn("lark-cli task shim unavailable", "error", shimErr)
+		} else if shimDir != "" {
+			pathEntries = append([]string{shimDir}, pathEntries...)
+		}
+		pathEntries = append(pathEntries, os.Getenv("PATH"))
+		agentEnv["PATH"] = strings.Join(pathEntries, string(os.PathListSeparator))
 	}
 	// Point Codex to the per-task CODEX_HOME so it discovers skills natively
 	// without polluting the system ~/.codex/skills/.

@@ -144,16 +144,17 @@ func TestLarkDocumentsSkillUsesCredentialBrokerOnly(t *testing.T) {
 		return
 	}
 	fm, body, _ := splitFrontmatter(skill.Content)
-	if got := strings.TrimSpace(fm["allowed-tools"]); got != "Bash(multica lark *)" {
-		t.Errorf("allowed-tools = %q, want broker-only Multica Lark access", got)
+	if got := strings.TrimSpace(fm["allowed-tools"]); got != "Bash(lark-cli *)" {
+		t.Errorf("allowed-tools = %q, want task-scoped Lark broker access", got)
 	}
 	for _, required := range []string{
-		"multica lark auth login --domain docs,drive --no-wait",
-		"multica lark auth login --device-code <device-code>",
-		"multica lark docs +create",
+		"lark-cli auth login --domain all --no-wait",
+		"lark-cli auth login --device-code <device-code>",
+		"lark-cli docs +create",
 		"--content -",
 		"App Secret",
 		"never available in this workspace",
+		"isolated by Agent installation and Multica user",
 	} {
 		if !strings.Contains(body, required) {
 			t.Errorf("lark documents skill missing %q", required)
@@ -161,7 +162,6 @@ func TestLarkDocumentsSkillUsesCredentialBrokerOnly(t *testing.T) {
 	}
 	for _, forbidden := range []string{
 		"lark-cli config init",
-		"lark-cli auth login",
 		"LARK_CLI_APP_SECRET",
 		"LARK_CLI_USER_ACCESS_TOKEN_FILE",
 	} {

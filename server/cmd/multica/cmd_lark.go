@@ -17,26 +17,27 @@ const maxLarkCommandStdinBytes = 200 * 1024
 
 var larkCmd = &cobra.Command{
 	Use:   "lark <command> [args...]",
-	Short: "Use the current Feishu sender's authorized document capabilities",
+	Short: "Use the current Feishu sender's authorized Lark capabilities",
 	Long: `Forward a restricted lark-cli command through Multica's task-scoped
 credential broker. This command only works inside a Feishu-backed Agent task.
 
 The App Secret and user OAuth tokens remain on the Multica API host. They are
-never added to the Agent environment. When authorization is needed, start it
-with:
+never added to the Agent environment. Feishu-backed tasks normally expose this
+command through the native-compatible "lark-cli" task shim. When authorization
+is needed, start it with:
 
-  multica lark auth login --domain docs,drive --no-wait
+  lark-cli auth login --domain all --no-wait
 
 Send the returned verification URL to the user. After the user authorizes, use
 the returned device code:
 
-  multica lark auth login --device-code <code>
+  lark-cli auth login --device-code <code>
 
 For document bodies, pass content over stdin so it is not visible in process
 arguments:
 
   printf '%s' '<title>Report</title><text>...</text>' |
-    multica lark docs +create --title Report --content -`,
+    lark-cli docs +create --title Report --content -`,
 	Args:               cobra.MinimumNArgs(1),
 	DisableFlagParsing: true,
 	RunE:               runLarkCommand,

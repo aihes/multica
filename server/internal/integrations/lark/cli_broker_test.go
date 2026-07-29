@@ -325,4 +325,10 @@ func TestCLIBrokerSeparatesUserState(t *testing.T) {
 	if broker.identityStateDir(a) == broker.identityStateDir(b) {
 		t.Fatal("different Multica users share one lark-cli state directory")
 	}
+
+	c := a
+	c.InstallationID = brokerUUID("44444444-4444-4444-8444-444444444444")
+	if broker.identityStateDir(a) == broker.identityStateDir(c) {
+		t.Fatal("different Agent installations share one lark-cli state directory")
+	}
 }
