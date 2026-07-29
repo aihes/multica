@@ -1485,6 +1485,16 @@ export const EMPTY_LIST_WEBHOOK_DELIVERIES_RESPONSE: ListWebhookDeliveriesRespon
 // servers — optional by contract, the list renders "—" without them.
 // ---------------------------------------------------------------------------
 
+const AutopilotNotificationConfigSchema = z.object({
+  recipient_mode: z.literal("creator").optional(),
+  channels: z.object({
+    inbox: z.boolean().optional(),
+    lark: z.boolean().optional(),
+  }).optional(),
+  events: z.array(z.enum(["completed", "failed", "skipped"])).optional(),
+  lark_installation_id: z.string().nullable().optional(),
+}).loose();
+
 const AutopilotListItemSchema = z.object({
   id: z.string(),
   workspace_id: z.string(),
@@ -1503,6 +1513,7 @@ const AutopilotListItemSchema = z.object({
   last_run_at: z.string().nullable().optional(),
   created_at: z.string(),
   updated_at: z.string(),
+  notification_config: AutopilotNotificationConfigSchema.optional(),
   trigger_kinds: z.array(z.string()).optional(),
   next_run_at: z.string().nullable().optional(),
   last_run_status: z.string().nullable().optional(),

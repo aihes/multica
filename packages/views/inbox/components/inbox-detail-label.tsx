@@ -33,6 +33,9 @@ export function useTypeLabels(): Record<InboxItemType, string> {
     quick_create_done: t(($) => $.types.quick_create_done),
     quick_create_failed: t(($) => $.types.quick_create_failed),
     quick_create_unconfirmed: t(($) => $.types.quick_create_unconfirmed),
+    autopilot_run_completed: t(($) => $.types.autopilot_run_completed),
+    autopilot_run_failed: t(($) => $.types.autopilot_run_failed),
+    autopilot_run_skipped: t(($) => $.types.autopilot_run_skipped),
   };
 }
 

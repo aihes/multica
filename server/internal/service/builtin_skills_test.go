@@ -138,6 +138,39 @@ func TestMentioningSkillFollowsContractFrontmatter(t *testing.T) {
 	}
 }
 
+func TestLarkDocumentsSkillUsesCredentialBrokerOnly(t *testing.T) {
+	skill, ok := findSkill(t, "multica-lark-documents")
+	if !ok {
+		return
+	}
+	fm, body, _ := splitFrontmatter(skill.Content)
+	if got := strings.TrimSpace(fm["allowed-tools"]); got != "Bash(multica lark *)" {
+		t.Errorf("allowed-tools = %q, want broker-only Multica Lark access", got)
+	}
+	for _, required := range []string{
+		"multica lark auth login --domain docs,drive --no-wait",
+		"multica lark auth login --device-code <device-code>",
+		"multica lark docs +create",
+		"--content -",
+		"App Secret",
+		"never available in this workspace",
+	} {
+		if !strings.Contains(body, required) {
+			t.Errorf("lark documents skill missing %q", required)
+		}
+	}
+	for _, forbidden := range []string{
+		"lark-cli config init",
+		"lark-cli auth login",
+		"LARK_CLI_APP_SECRET",
+		"LARK_CLI_USER_ACCESS_TOKEN_FILE",
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("lark documents skill teaches a credential-exposing path %q", forbidden)
+		}
+	}
+}
+
 // TestMentioningSkillTeachesTheParserContract is the eval that gives the skill
 // its value: it proves the skill teaches exactly what util.ParseMentions
 // enforces. The skill's "Incorrect" examples must parse to nothing (the

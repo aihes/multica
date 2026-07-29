@@ -1,0 +1,328 @@
+package lark
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type brokerRunCall struct {
+	args  []string
+	env   []string
+	stdin string
+}
+
+type recordingBrokerRunner struct {
+	mu     sync.Mutex
+	calls  []brokerRunCall
+	result func([]string) (string, string, int, error)
+}
+
+func (r *recordingBrokerRunner) Run(_ context.Context, _ string, args, env []string, stdin string) (string, string, int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, brokerRunCall{
+		args:  append([]string(nil), args...),
+		env:   append([]string(nil), env...),
+		stdin: stdin,
+	})
+	if r.result != nil {
+		return r.result(args)
+	}
+	return `{"ok":true}`, "", 0, nil
+}
+
+func brokerUUID(raw string) pgtype.UUID {
+	return pgtype.UUID{Bytes: uuid.MustParse(raw), Valid: true}
+}
+
+func TestCLIBrokerKeepsCredentialsServerSideAndReusesProfile(t *testing.T) {
+	const secret = "super-secret-app-value"
+	runner := &recordingBrokerRunner{
+		result: func(args []string) (string, string, int, error) {
+			if len(args) > 0 && args[0] == "whoami" {
+				return `{"profile":"multica","appId":"cli_test","identity":"user","available":true,"onBehalfOf":{"openId":"ou_sender"}}`, "", 0, nil
+			}
+			if len(args) > 1 && args[0] == "docs" {
+				return `{"access_token":"leak","result":"ok"}`, "Bearer abcdefghijklmnop", 0, nil
+			}
+			return `{"ok":true}`, "", 0, nil
+		},
+	}
+	root := t.TempDir()
+	broker, err := NewCLIBroker(CLIBrokerConfig{
+		BinaryPath: os.Args[0],
+		StateRoot:  root,
+		Runner:     runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := CLIBrokerIdentity{
+		InstallationID: brokerUUID("11111111-1111-4111-8111-111111111111"),
+		MulticaUserID:  brokerUUID("22222222-2222-4222-8222-222222222222"),
+		ChannelUserID:  "ou_sender",
+		AppID:          "cli_test",
+		AppSecret:      secret,
+		Region:         "feishu",
+	}
+	req := CLIBrokerRequest{
+		Args:  []string{"docs", "+create", "--title", "Report", "--content", "-"},
+		Stdin: "<title>Report</title><text>Body</text>",
+	}
+	result, err := broker.Execute(context.Background(), identity, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.OK || result.ExitCode != 0 {
+		t.Fatalf("unexpected result: %#v", result)
+	}
+	if strings.Contains(result.Stdout, "leak") || strings.Contains(result.Stderr, "abcdefghijklmnop") {
+		t.Fatalf("credential-shaped output was not redacted: %#v", result)
+	}
+
+	if len(runner.calls) != 5 {
+		t.Fatalf("calls = %d, want profile init + two policies + identity check + command", len(runner.calls))
+	}
+	initCall := runner.calls[0]
+	if initCall.stdin != secret {
+		t.Fatal("profile initializer did not receive App Secret over stdin")
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(strings.Join(call.args, " "), secret) || strings.Contains(strings.Join(call.env, "\n"), secret) {
+			t.Fatal("App Secret leaked into argv or environment")
+		}
+	}
+	whoamiCall := runner.calls[3]
+	if got := strings.Join(whoamiCall.args, " "); !strings.Contains(got, "whoami --as user --profile "+cliBrokerProfileName) {
+		t.Fatalf("server-side identity check missing: %q", got)
+	}
+	commandCall := runner.calls[4]
+	joined := strings.Join(commandCall.args, " ")
+	for _, required := range []string{"--as user", "--format json", "--profile " + cliBrokerProfileName} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("server-controlled flag %q missing from %q", required, joined)
+		}
+	}
+	if commandCall.stdin != req.Stdin {
+		t.Fatal("document body did not remain on stdin")
+	}
+
+	stateDir := broker.identityStateDir(identity)
+	info, err := os.Stat(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("state dir mode = %o, want 700", info.Mode().Perm())
+	}
+	markerInfo, err := os.Stat(filepath.Join(stateDir, ".multica-profile.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if markerInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("marker mode = %o, want 600", markerInfo.Mode().Perm())
+	}
+
+	if _, err := broker.Execute(context.Background(), identity, CLIBrokerRequest{
+		Args: []string{"docs", "+search", "--query", "roadmap"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.calls) != 7 {
+		t.Fatalf("profile was initialized again; calls = %d", len(runner.calls))
+	}
+}
+
+func TestCLIBrokerRejectsAndClearsMismatchedAuthorizedUser(t *testing.T) {
+	runner := &recordingBrokerRunner{
+		result: func(args []string) (string, string, int, error) {
+			if len(args) > 0 && args[0] == "whoami" {
+				return `{"profile":"multica","appId":"cli_test","identity":"user","available":true,"onBehalfOf":{"openId":"ou_other"}}`, "", 0, nil
+			}
+			return `{"ok":true}`, "", 0, nil
+		},
+	}
+	broker, err := NewCLIBroker(CLIBrokerConfig{
+		BinaryPath: os.Args[0],
+		StateRoot:  t.TempDir(),
+		Runner:     runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := CLIBrokerIdentity{
+		InstallationID: brokerUUID("11111111-1111-4111-8111-111111111111"),
+		MulticaUserID:  brokerUUID("22222222-2222-4222-8222-222222222222"),
+		ChannelUserID:  "ou_sender",
+		AppID:          "cli_test",
+		AppSecret:      "server-secret",
+		Region:         "feishu",
+	}
+	_, err = broker.Execute(context.Background(), identity, CLIBrokerRequest{
+		Args: []string{"auth", "login", "--device-code", "opaque-code"},
+	})
+	if !errors.Is(err, ErrCLIBrokerUserAuthorization) {
+		t.Fatalf("error = %v, want authorization sentinel", err)
+	}
+	var sawLogout bool
+	for _, call := range runner.calls {
+		if len(call.args) >= 2 && call.args[0] == "auth" && call.args[1] == "logout" {
+			sawLogout = true
+		}
+	}
+	if !sawLogout {
+		t.Fatal("mismatched OAuth user was not cleared from the private profile")
+	}
+}
+
+func TestCLIBrokerBlocksDocumentCommandUntilCurrentSenderAuthorizes(t *testing.T) {
+	var docsCalls int
+	runner := &recordingBrokerRunner{
+		result: func(args []string) (string, string, int, error) {
+			if len(args) > 0 && args[0] == "whoami" {
+				return `{"profile":"multica","appId":"cli_test","identity":"user","available":false,"tokenStatus":"missing"}`, "", 0, nil
+			}
+			if len(args) > 0 && args[0] == "docs" {
+				docsCalls++
+			}
+			return `{"ok":true}`, "", 0, nil
+		},
+	}
+	broker, err := NewCLIBroker(CLIBrokerConfig{
+		BinaryPath: os.Args[0],
+		StateRoot:  t.TempDir(),
+		Runner:     runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := CLIBrokerIdentity{
+		InstallationID: brokerUUID("11111111-1111-4111-8111-111111111111"),
+		MulticaUserID:  brokerUUID("22222222-2222-4222-8222-222222222222"),
+		ChannelUserID:  "ou_sender",
+		AppID:          "cli_test",
+		AppSecret:      "server-secret",
+		Region:         "feishu",
+	}
+	_, err = broker.Execute(context.Background(), identity, CLIBrokerRequest{
+		Args: []string{"docs", "+search", "--query", "roadmap"},
+	})
+	if !errors.Is(err, ErrCLIBrokerUserAuthorization) {
+		t.Fatalf("error = %v, want authorization sentinel", err)
+	}
+	if docsCalls != 0 {
+		t.Fatalf("document command ran %d times before sender authorization", docsCalls)
+	}
+}
+
+func TestValidateCLIBrokerCommandSecurityBoundary(t *testing.T) {
+	tests := []struct {
+		name    string
+		req     CLIBrokerRequest
+		wantErr string
+	}{
+		{
+			name:    "raw api",
+			req:     CLIBrokerRequest{Args: []string{"api", "GET", "/open-apis/drive/v1/files"}},
+			wantErr: "not allowed",
+		},
+		{
+			name:    "profile override",
+			req:     CLIBrokerRequest{Args: []string{"docs", "+search", "--profile", "other"}},
+			wantErr: "controlled by the server",
+		},
+		{
+			name:    "high risk confirmation",
+			req:     CLIBrokerRequest{Args: []string{"docs", "+update", "--yes"}},
+			wantErr: "controlled by the server",
+		},
+		{
+			name:    "inline content",
+			req:     CLIBrokerRequest{Args: []string{"docs", "+create", "--content", "secret body"}},
+			wantErr: "--content -",
+		},
+		{
+			name: "whole document overwrite",
+			req: CLIBrokerRequest{
+				Args:  []string{"docs", "+update", "--doc", "docx_x", "--command", "overwrite", "--content", "-"},
+				Stdin: "body",
+			},
+			wantErr: "not allowed",
+		},
+		{
+			name: "empty replace pattern",
+			req: CLIBrokerRequest{
+				Args:  []string{"docs", "+update", "--doc", "docx_x", "--command", "str_replace", "--pattern", "", "--content", "-"},
+				Stdin: "body",
+			},
+			wantErr: "invalid value",
+		},
+		{
+			name:    "blocking login",
+			req:     CLIBrokerRequest{Args: []string{"auth", "login", "--domain", "docs"}},
+			wantErr: "--no-wait or --device-code",
+		},
+		{
+			name:    "local file",
+			req:     CLIBrokerRequest{Args: []string{"docs", "+fetch", "--doc", "@/etc/passwd"}},
+			wantErr: "local file paths",
+		},
+		{
+			name:    "destructive drive command",
+			req:     CLIBrokerRequest{Args: []string{"drive", "+delete", "--token", "x"}},
+			wantErr: "only drive",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := validateCLIBrokerCommand(tc.req)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateCLIBrokerCommandAllowsDeviceAuthAndSafeDocs(t *testing.T) {
+	for _, req := range []CLIBrokerRequest{
+		{Args: []string{"auth", "login", "--domain", "docs,drive", "--no-wait"}},
+		{Args: []string{"auth", "login", "--device-code", "device-code"}},
+		{Args: []string{"auth", "status", "--verify"}},
+		{Args: []string{"docs", "+fetch", "--doc", "docx_x"}},
+		{Args: []string{"docs", "+update", "--doc", "docx_x", "--command", "append", "--content", "-"}, Stdin: "body"},
+		{Args: []string{"drive", "+inspect", "--url", "https://example.feishu.cn/docx/x"}},
+		{Args: []string{"skills", "read", "lark-doc", "references/lark-doc-fetch.md"}},
+	} {
+		if _, _, err := validateCLIBrokerCommand(req); err != nil {
+			t.Fatalf("%v rejected: %v", req.Args, err)
+		}
+	}
+}
+
+func TestCLIBrokerSeparatesUserState(t *testing.T) {
+	broker, err := NewCLIBroker(CLIBrokerConfig{
+		BinaryPath: os.Args[0],
+		StateRoot:  t.TempDir(),
+		Runner:     &recordingBrokerRunner{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := CLIBrokerIdentity{
+		InstallationID: brokerUUID("11111111-1111-4111-8111-111111111111"),
+		MulticaUserID:  brokerUUID("22222222-2222-4222-8222-222222222222"),
+	}
+	b := a
+	b.MulticaUserID = brokerUUID("33333333-3333-4333-8333-333333333333")
+	if broker.identityStateDir(a) == broker.identityStateDir(b) {
+		t.Fatal("different Multica users share one lark-cli state directory")
+	}
+}

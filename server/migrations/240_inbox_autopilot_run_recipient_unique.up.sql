@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX CONCURRENTLY uq_inbox_autopilot_run_recipient ON inbox_item (recipient_type, recipient_id, ((details ->> 'autopilot_run_id'))) WHERE details ->> 'source' = 'autopilot' AND details ? 'autopilot_run_id';

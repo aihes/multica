@@ -510,7 +510,7 @@ func (s *AutopilotService) dispatchAutopilotRun(
 			if skipped, code := s.handleDispatchSkip(ctx, autopilot, run, err); skipped != nil {
 				return skipped, code, nil
 			}
-			s.failRun(ctx, run.ID, err.Error())
+			s.failRun(ctx, autopilot, run, err.Error())
 			s.captureAutopilotRunFailed(autopilot, *run, source, err.Error())
 			return run, dispatchFailReasonCode(err), fmt.Errorf("dispatch create_issue: %w", err)
 		}
@@ -519,12 +519,12 @@ func (s *AutopilotService) dispatchAutopilotRun(
 			if skipped, code := s.handleDispatchSkip(ctx, autopilot, run, err); skipped != nil {
 				return skipped, code, nil
 			}
-			s.failRun(ctx, run.ID, err.Error())
+			s.failRun(ctx, autopilot, run, err.Error())
 			s.captureAutopilotRunFailed(autopilot, *run, source, err.Error())
 			return run, dispatchFailReasonCode(err), fmt.Errorf("dispatch run_only: %w", err)
 		}
 	default:
-		s.failRun(ctx, run.ID, "unknown execution_mode: "+autopilot.ExecutionMode)
+		s.failRun(ctx, autopilot, run, "unknown execution_mode: "+autopilot.ExecutionMode)
 		s.captureAutopilotRunFailed(autopilot, *run, source, "unknown execution_mode: "+autopilot.ExecutionMode)
 		return run, dispatch.ReasonInternalError, fmt.Errorf("unknown execution_mode: %s", autopilot.ExecutionMode)
 	}
@@ -982,6 +982,7 @@ func (s *AutopilotService) SyncRunFromIssue(ctx context.Context, issue db.Issue)
 			return
 		}
 		s.captureAutopilotRunCompleted(autopilot, updatedRun)
+		s.notifyAutopilotCreatorTerminal(ctx, autopilot, updatedRun, AutopilotNotificationEventCompleted)
 		s.publishRunDone(wsID, updatedRun, "completed")
 	case "cancelled", "blocked":
 		reason := "issue " + issue.Status
@@ -994,6 +995,7 @@ func (s *AutopilotService) SyncRunFromIssue(ctx context.Context, issue db.Issue)
 			return
 		}
 		s.captureAutopilotRunFailed(autopilot, updatedRun, updatedRun.Source, reason)
+		s.notifyAutopilotCreatorTerminal(ctx, autopilot, updatedRun, AutopilotNotificationEventFailed)
 		s.publishRunDone(wsID, updatedRun, "failed")
 	}
 }
@@ -1026,6 +1028,7 @@ func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTas
 			return
 		}
 		s.captureAutopilotRunCompleted(autopilot, updatedRun)
+		s.notifyAutopilotCreatorTerminal(ctx, autopilot, updatedRun, AutopilotNotificationEventCompleted)
 		s.publishRunDone(wsID, updatedRun, "completed")
 	case "failed", "cancelled":
 		reason := "task " + task.Status
@@ -1041,6 +1044,7 @@ func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTas
 			return
 		}
 		s.captureAutopilotRunFailed(autopilot, updatedRun, updatedRun.Source, reason)
+		s.notifyAutopilotCreatorTerminal(ctx, autopilot, updatedRun, AutopilotNotificationEventFailed)
 		s.publishRunDone(wsID, updatedRun, "failed")
 	}
 }
@@ -1105,6 +1109,7 @@ func (s *AutopilotService) SyncRunFromLinkedIssueTask(ctx context.Context, task 
 		return
 	}
 	s.captureAutopilotRunFailed(autopilot, updatedRun, updatedRun.Source, reason)
+	s.notifyAutopilotCreatorTerminal(ctx, autopilot, updatedRun, AutopilotNotificationEventFailed)
 	s.publishRunDone(util.UUIDToString(autopilot.WorkspaceID), updatedRun, "failed")
 }
 
@@ -1155,17 +1160,23 @@ func (s *AutopilotService) handleDispatchSkip(ctx context.Context, ap db.Autopil
 	// evaluate the trigger this tick, even though the post-admission gate
 	// caught a late readiness regression.
 	s.Queries.UpdateAutopilotLastRunAt(ctx, ap.ID)
+	s.notifyAutopilotCreatorTerminal(ctx, ap, updated, AutopilotNotificationEventSkipped)
 	s.publishRunDone(util.UUIDToString(ap.WorkspaceID), updated, "skipped")
 	return run, skipErr.code
 }
 
-func (s *AutopilotService) failRun(ctx context.Context, runID pgtype.UUID, reason string) {
-	if _, err := s.Queries.UpdateAutopilotRunFailed(ctx, db.UpdateAutopilotRunFailedParams{
-		ID:            runID,
+func (s *AutopilotService) failRun(ctx context.Context, ap db.Autopilot, run *db.AutopilotRun, reason string) {
+	updated, err := s.Queries.UpdateAutopilotRunFailed(ctx, db.UpdateAutopilotRunFailedParams{
+		ID:            run.ID,
 		FailureReason: pgtype.Text{String: reason, Valid: true},
-	}); err != nil {
-		slog.Warn("failed to mark autopilot run as failed", "run_id", util.UUIDToString(runID), "error", err)
+	})
+	if err != nil {
+		slog.Warn("failed to mark autopilot run as failed", "run_id", util.UUIDToString(run.ID), "error", err)
+		return
 	}
+	*run = updated
+	s.notifyAutopilotCreatorTerminal(ctx, ap, updated, AutopilotNotificationEventFailed)
+	s.publishRunDone(util.UUIDToString(ap.WorkspaceID), updated, "failed")
 }
 
 // shouldSkipDispatch is the pre-flight admission check from MUL-1899.
@@ -1404,6 +1415,7 @@ func (s *AutopilotService) recordSkippedRun(
 	// reflect that we did evaluate the trigger this tick.
 	s.Queries.UpdateAutopilotLastRunAt(ctx, autopilot.ID)
 
+	s.notifyAutopilotCreatorTerminal(ctx, autopilot, run, AutopilotNotificationEventSkipped)
 	s.publishRunDone(util.UUIDToString(autopilot.WorkspaceID), run, "skipped")
 	return &run, nil
 }

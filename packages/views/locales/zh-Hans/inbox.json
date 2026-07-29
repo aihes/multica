@@ -50,7 +50,10 @@
     "reaction_added": "添加了表情反应",
     "quick_create_done": "通过智能体创建",
     "quick_create_failed": "通过智能体创建失败",
-    "quick_create_unconfirmed": "通过智能体创建结果未确认"
+    "quick_create_unconfirmed": "通过智能体创建结果未确认",
+    "autopilot_run_completed": "自动化已完成",
+    "autopilot_run_failed": "自动化运行失败",
+    "autopilot_run_skipped": "自动化已跳过"
   },
   "labels": {
     "set_status_to": "状态设为",

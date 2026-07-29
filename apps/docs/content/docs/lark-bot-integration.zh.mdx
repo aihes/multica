@@ -79,6 +79,31 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 2. 重启 API。在密钥设置好之前，**设置 → 集成** 会显示「未启用飞书集成」提示，**绑定到飞书** 入口也会保持隐藏。
 
+### 可选：让智能体操作飞书文档
+
+如需让飞书会话中的智能体搜索、读取、创建和安全更新文档，请在
+**API 服务器**安装可信的 `lark-cli`，并配置：
+
+```dotenv
+MULTICA_LARK_CLI_PATH=/usr/local/bin/lark-cli
+MULTICA_LARK_CLI_STATE_ROOT=/app/data/lark-cli-broker
+```
+
+状态目录必须持久化、权限为 `0700`，并且只能挂载给 API 服务，不能挂载
+给 daemon 容器或智能体工作区。智能体只携带短效任务令牌请求服务端；
+服务端根据当前任务选择 Bot 安装和已绑定用户，在私有目录初始化
+lark-cli profile；需要用户 OAuth 时，只把授权地址返回给用户。每次文档
+操作前，服务端都会用 `whoami` 校验授权账号的 `openId` 与当前消息发送者
+一致；其他账号误扫授权会被拒绝并清除，不会借用另一个人的权限。
+
+不要把 App ID、App Secret、Access Token、Refresh Token 或 Token 文件路径
+写入智能体的自定义环境变量。模型可以检查自己的环境和子进程，提示词中的
+「不要泄露」不是凭据隔离边界。
+
+第一版只开放授权/状态、版本匹配的 Docs/Drive Skill 阅读、文档搜索/读取/
+创建/安全更新，以及 Drive 搜索/检查。服务端拒绝 raw API、配置/profile
+访问、破坏性更新、`--yes` 和任意本地路径。
+
 <Callout type="info">
 **同时支持飞书与海外版 Lark。** 每个 Bot 属于哪个云——中国大陆飞书（`open.feishu.cn`）还是海外版 Lark（`open.larksuite.com`）——会在你扫码时自动识别、记录在该安装上，并用于对这个 Bot 的所有调用。同一个部署可以同时服务两者，因此两个租户的团队都能直接绑定，无需任何额外配置。
 

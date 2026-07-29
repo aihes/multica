@@ -179,6 +179,8 @@ export type {
   AutopilotStatus,
   AutopilotExecutionMode,
   AutopilotAssigneeType,
+  AutopilotNotificationConfig,
+  AutopilotNotificationEvent,
   AutopilotSubscriber,
   AutopilotSubscriberInput,
   AutopilotCollaborator,

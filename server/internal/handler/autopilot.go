@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/analytics"
+	"github.com/multica-ai/multica/server/internal/integrations/lark"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -37,16 +39,17 @@ type AutopilotResponse struct {
 	// AssigneeType is "agent" or "squad". Path A from MUL-2429: when set
 	// to "squad", AssigneeID points at squad(id) rather than agent(id) and
 	// dispatch resolves to squad.leader_id at run time.
-	AssigneeType       string  `json:"assignee_type"`
-	AssigneeID         string  `json:"assignee_id"`
-	Status             string  `json:"status"`
-	ExecutionMode      string  `json:"execution_mode"`
-	IssueTitleTemplate *string `json:"issue_title_template"`
-	CreatedByType      string  `json:"created_by_type"`
-	CreatedByID        string  `json:"created_by_id"`
-	LastRunAt          *string `json:"last_run_at"`
-	CreatedAt          string  `json:"created_at"`
-	UpdatedAt          string  `json:"updated_at"`
+	AssigneeType       string                              `json:"assignee_type"`
+	AssigneeID         string                              `json:"assignee_id"`
+	Status             string                              `json:"status"`
+	ExecutionMode      string                              `json:"execution_mode"`
+	IssueTitleTemplate *string                             `json:"issue_title_template"`
+	CreatedByType      string                              `json:"created_by_type"`
+	CreatedByID        string                              `json:"created_by_id"`
+	LastRunAt          *string                             `json:"last_run_at"`
+	CreatedAt          string                              `json:"created_at"`
+	UpdatedAt          string                              `json:"updated_at"`
+	NotificationConfig service.AutopilotNotificationConfig `json:"notification_config"`
 
 	// List-endpoint-only derived fields (absent on the detail/create/update
 	// responses and on older servers — clients must treat them as optional).
@@ -181,6 +184,12 @@ func autopilotToResponse(a db.Autopilot, subscribers []db.AutopilotSubscriber) A
 			CreatedAt: timestampToString(s.CreatedAt),
 		}
 	}
+	notificationConfig, err := service.ParseAutopilotNotificationConfig(a.NotificationConfig)
+	if err != nil {
+		// Persisted invalid JSON must not make an otherwise readable Autopilot
+		// disappear. The write boundary prevents new invalid values.
+		notificationConfig = service.AutopilotNotificationConfig{}
+	}
 	return AutopilotResponse{
 		ID:                 uuidToString(a.ID),
 		WorkspaceID:        uuidToString(a.WorkspaceID),
@@ -197,6 +206,7 @@ func autopilotToResponse(a db.Autopilot, subscribers []db.AutopilotSubscriber) A
 		LastRunAt:          timestampToPtr(a.LastRunAt),
 		CreatedAt:          timestampToString(a.CreatedAt),
 		UpdatedAt:          timestampToString(a.UpdatedAt),
+		NotificationConfig: notificationConfig,
 		Subscribers:        subResp,
 	}
 }
@@ -314,11 +324,12 @@ type CreateAutopilotRequest struct {
 	ProjectID   *string `json:"project_id"`
 	// AssigneeType is optional and defaults to "agent" — preserves backward
 	// compatibility with desktop clients shipped before MUL-2429.
-	AssigneeType       *string           `json:"assignee_type"`
-	AssigneeID         string            `json:"assignee_id"`
-	ExecutionMode      string            `json:"execution_mode"`
-	IssueTitleTemplate *string           `json:"issue_title_template"`
-	Subscribers        []SubscriberInput `json:"subscribers"`
+	AssigneeType       *string                              `json:"assignee_type"`
+	AssigneeID         string                               `json:"assignee_id"`
+	ExecutionMode      string                               `json:"execution_mode"`
+	IssueTitleTemplate *string                              `json:"issue_title_template"`
+	Subscribers        []SubscriberInput                    `json:"subscribers"`
+	NotificationConfig *service.AutopilotNotificationConfig `json:"notification_config"`
 }
 
 type UpdateAutopilotRequest struct {
@@ -331,7 +342,8 @@ type UpdateAutopilotRequest struct {
 	ExecutionMode      *string `json:"execution_mode"`
 	IssueTitleTemplate *string `json:"issue_title_template"`
 	// Wholesale replacement when present; omit to leave subscribers untouched.
-	Subscribers []SubscriberInput `json:"subscribers"`
+	Subscribers        []SubscriberInput                    `json:"subscribers"`
+	NotificationConfig *service.AutopilotNotificationConfig `json:"notification_config"`
 }
 
 type SubscriberInput struct {
@@ -654,6 +666,16 @@ func (h *Handler) CreateAutopilot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	notificationConfig, ok := h.validateAutopilotNotificationConfig(
+		w,
+		r,
+		req.NotificationConfig,
+		wsUUID,
+		parseUUID(userID),
+	)
+	if !ok {
+		return
+	}
 
 	// Validate before insert so a bad payload doesn't half-create the row.
 	subscriberUUIDs, ok := h.validateAutopilotSubscribers(w, r, req.Subscribers, workspaceID)
@@ -681,6 +703,7 @@ func (h *Handler) CreateAutopilot(w http.ResponseWriter, r *http.Request) {
 		Description:        ptrToText(req.Description),
 		IssueTitleTemplate: ptrToText(req.IssueTitleTemplate),
 		ProjectID:          projectID,
+		NotificationConfig: notificationConfig,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create autopilot")
@@ -831,6 +854,19 @@ func (h *Handler) UpdateAutopilot(w http.ResponseWriter, r *http.Request) {
 		}
 		params.ProjectID = projectID
 	}
+	if _, sent := rawFields["notification_config"]; sent {
+		notificationConfig, valid := h.validateAutopilotNotificationConfig(
+			w,
+			r,
+			req.NotificationConfig,
+			prev.WorkspaceID,
+			prev.CreatedByID,
+		)
+		if !valid {
+			return
+		}
+		params.NotificationConfig = notificationConfig
+	}
 	// assignee_type and assignee_id are validated as a pair: switching
 	// between agent and squad without supplying a new id would leave the
 	// row pointing at the wrong table. The client is expected to send both
@@ -958,6 +994,68 @@ func (h *Handler) UpdateAutopilot(w http.ResponseWriter, r *http.Request) {
 	resp := autopilotToResponse(autopilot, subs)
 	h.publish(protocol.EventAutopilotUpdated, workspaceID, "member", userID, map[string]any{"autopilot": resp})
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// validateAutopilotNotificationConfig validates routing policy and, when Lark
+// delivery is enabled, proves that the selected installation is active in this
+// workspace and that the immutable Autopilot creator has exactly one binding
+// for it. Provider-native user identifiers remain in channel_user_binding.
+func (h *Handler) validateAutopilotNotificationConfig(
+	w http.ResponseWriter,
+	r *http.Request,
+	cfg *service.AutopilotNotificationConfig,
+	workspaceID pgtype.UUID,
+	creatorUserID pgtype.UUID,
+) ([]byte, bool) {
+	raw, err := service.MarshalAutopilotNotificationConfig(cfg)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return nil, false
+	}
+	if cfg == nil || !cfg.Channels.Lark {
+		return raw, true
+	}
+	if h.LarkInstallations == nil {
+		writeError(w, http.StatusServiceUnavailable, "lark notifications are unavailable")
+		return nil, false
+	}
+
+	installationID, ok := parseUUIDOrBadRequest(
+		w,
+		*cfg.LarkInstallationID,
+		"notification_config.lark_installation_id",
+	)
+	if !ok {
+		return nil, false
+	}
+	installation, err := h.LarkInstallations.GetInWorkspace(r.Context(), installationID, workspaceID)
+	if err != nil {
+		if errors.Is(err, lark.ErrInstallationNotFound) {
+			writeError(w, http.StatusBadRequest, "selected Lark Bot is not installed in this workspace")
+			return nil, false
+		}
+		writeError(w, http.StatusInternalServerError, "failed to validate Lark notification configuration")
+		return nil, false
+	}
+	if lark.InstallationStatus(installation.Status) != lark.InstallationActive {
+		writeError(w, http.StatusBadRequest, "selected Lark Bot installation is not active")
+		return nil, false
+	}
+	bindings, err := h.Queries.ListChannelUserBindingsForClaim(r.Context(), db.ListChannelUserBindingsForClaimParams{
+		WorkspaceID:    workspaceID,
+		InstallationID: installationID,
+		ChannelType:    "feishu",
+		MulticaUserID:  creatorUserID,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to validate Lark account binding")
+		return nil, false
+	}
+	if len(bindings) != 1 {
+		writeError(w, http.StatusBadRequest, "the Autopilot creator must bind exactly one Lark account to the selected Bot")
+		return nil, false
+	}
+	return raw, true
 }
 
 // autopilotRuleSubstantiveChange reports whether a substantive (publish-worthy)

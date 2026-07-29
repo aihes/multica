@@ -37,6 +37,18 @@ func TestChannelIdentityEnvironment(t *testing.T) {
 				t.Errorf("%s = %q, want %q", key, got[key], value)
 			}
 		}
+		for _, forbidden := range []string{
+			"LARK_CLI_APP_ID",
+			"LARK_CLI_APP_SECRET",
+			"LARK_CLI_USER_ACCESS_TOKEN",
+			"LARK_CLI_USER_ACCESS_TOKEN_FILE",
+			"LARK_CLI_TENANT_ACCESS_TOKEN",
+			"LARK_CLI_TENANT_ACCESS_TOKEN_FILE",
+		} {
+			if _, ok := got[forbidden]; ok {
+				t.Errorf("credential-bearing %s must not be injected into Agent env", forbidden)
+			}
+		}
 	})
 
 	t.Run("Slack gets generic metadata without Lark alias", func(t *testing.T) {

@@ -157,6 +157,78 @@ func (q *Queries) ArchiveInboxItem(ctx context.Context, id pgtype.UUID) (InboxIt
 	return i, err
 }
 
+const claimPendingAutopilotLarkDelivery = `-- name: ClaimPendingAutopilotLarkDelivery :one
+WITH candidate AS (
+    SELECT id
+    FROM inbox_item
+    WHERE recipient_type = 'member'
+      AND details ->> 'source' = 'autopilot'
+      AND (
+          (
+              details #>> '{lark_delivery,status}' IN ('pending', 'retry')
+              AND COALESCE(
+                  NULLIF(details #>> '{lark_delivery,available_at}', '')::timestamptz,
+                  created_at
+              ) <= now()
+          )
+          OR (
+              details #>> '{lark_delivery,status}' = 'processing'
+              AND COALESCE(
+                  NULLIF(details #>> '{lark_delivery,claim_expires_at}', '')::timestamptz,
+                  '-infinity'::timestamptz
+              ) <= now()
+          )
+      )
+    ORDER BY created_at ASC
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1
+),
+lease AS (
+    SELECT id, gen_random_uuid()::text AS claim_token
+    FROM candidate
+)
+UPDATE inbox_item AS i
+SET details = jsonb_set(
+    i.details,
+    '{lark_delivery}',
+    COALESCE(i.details -> 'lark_delivery', '{}'::jsonb) || jsonb_build_object(
+        'status', 'processing',
+        'attempts', COALESCE((i.details #>> '{lark_delivery,attempts}')::int, 0) + 1,
+        'claim_token', lease.claim_token,
+        'claim_expires_at', now() + interval '2 minutes'
+    ),
+    true
+)
+FROM lease
+WHERE i.id = lease.id
+RETURNING i.id, i.workspace_id, i.recipient_type, i.recipient_id, i.type, i.severity, i.issue_id, i.title, i.body, i.read, i.archived, i.created_at, i.actor_type, i.actor_id, i.details
+`
+
+// Claims one due creator notification. A processing row becomes eligible again
+// after its JSON lease expires, so a process restart cannot strand delivery.
+func (q *Queries) ClaimPendingAutopilotLarkDelivery(ctx context.Context) (InboxItem, error) {
+	row := q.db.QueryRow(ctx, claimPendingAutopilotLarkDelivery)
+	var i InboxItem
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.RecipientType,
+		&i.RecipientID,
+		&i.Type,
+		&i.Severity,
+		&i.IssueID,
+		&i.Title,
+		&i.Body,
+		&i.Read,
+		&i.Archived,
+		&i.CreatedAt,
+		&i.ActorType,
+		&i.ActorID,
+		&i.Details,
+	)
+	return i, err
+}
+
 const countUnreadInbox = `-- name: CountUnreadInbox :one
 SELECT count(*) FROM inbox_item
 WHERE workspace_id = $1 AND recipient_type = $2 AND recipient_id = $3 AND read = false AND archived = false
@@ -226,6 +298,67 @@ func (q *Queries) CountUnreadInboxByWorkspace(ctx context.Context, recipientID p
 	return items, nil
 }
 
+const createAutopilotRunInboxItem = `-- name: CreateAutopilotRunInboxItem :one
+INSERT INTO inbox_item (
+    workspace_id, recipient_type, recipient_id,
+    type, severity, issue_id, title, body,
+    actor_type, actor_id, details
+) VALUES (
+    $1, 'member', $2,
+    $3, $4, $5,
+    $6, $7,
+    'system', NULL, $8::jsonb
+)
+ON CONFLICT DO NOTHING
+RETURNING id, workspace_id, recipient_type, recipient_id, type, severity, issue_id, title, body, read, archived, created_at, actor_type, actor_id, details
+`
+
+type CreateAutopilotRunInboxItemParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	RecipientID pgtype.UUID `json:"recipient_id"`
+	Type        string      `json:"type"`
+	Severity    string      `json:"severity"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+	Title       string      `json:"title"`
+	Body        pgtype.Text `json:"body"`
+	Details     []byte      `json:"details"`
+}
+
+// A terminal Autopilot run produces at most one creator notification. The
+// partial unique index on details.autopilot_run_id makes every terminal path
+// idempotent without introducing a second delivery table.
+func (q *Queries) CreateAutopilotRunInboxItem(ctx context.Context, arg CreateAutopilotRunInboxItemParams) (InboxItem, error) {
+	row := q.db.QueryRow(ctx, createAutopilotRunInboxItem,
+		arg.WorkspaceID,
+		arg.RecipientID,
+		arg.Type,
+		arg.Severity,
+		arg.IssueID,
+		arg.Title,
+		arg.Body,
+		arg.Details,
+	)
+	var i InboxItem
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.RecipientType,
+		&i.RecipientID,
+		&i.Type,
+		&i.Severity,
+		&i.IssueID,
+		&i.Title,
+		&i.Body,
+		&i.Read,
+		&i.Archived,
+		&i.CreatedAt,
+		&i.ActorType,
+		&i.ActorID,
+		&i.Details,
+	)
+	return i, err
+}
+
 const createInboxItem = `-- name: CreateInboxItem :one
 INSERT INTO inbox_item (
     workspace_id, recipient_type, recipient_id,
@@ -262,6 +395,59 @@ func (q *Queries) CreateInboxItem(ctx context.Context, arg CreateInboxItemParams
 		arg.ActorType,
 		arg.ActorID,
 		arg.Details,
+	)
+	var i InboxItem
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.RecipientType,
+		&i.RecipientID,
+		&i.Type,
+		&i.Severity,
+		&i.IssueID,
+		&i.Title,
+		&i.Body,
+		&i.Read,
+		&i.Archived,
+		&i.CreatedAt,
+		&i.ActorType,
+		&i.ActorID,
+		&i.Details,
+	)
+	return i, err
+}
+
+const finishAutopilotLarkDelivery = `-- name: FinishAutopilotLarkDelivery :one
+UPDATE inbox_item
+SET details = jsonb_set(
+    details,
+    '{lark_delivery}',
+    COALESCE(details -> 'lark_delivery', '{}'::jsonb) || jsonb_build_object(
+        'status', $1::text,
+        'claim_token', NULL,
+        'claim_expires_at', NULL,
+        'error_code', $2::text
+    ),
+    true
+)
+WHERE id = $3
+  AND details #>> '{lark_delivery,claim_token}' = $4::text
+RETURNING id, workspace_id, recipient_type, recipient_id, type, severity, issue_id, title, body, read, archived, created_at, actor_type, actor_id, details
+`
+
+type FinishAutopilotLarkDeliveryParams struct {
+	Status     string      `json:"status"`
+	ErrorCode  string      `json:"error_code"`
+	ID         pgtype.UUID `json:"id"`
+	ClaimToken string      `json:"claim_token"`
+}
+
+func (q *Queries) FinishAutopilotLarkDelivery(ctx context.Context, arg FinishAutopilotLarkDeliveryParams) (InboxItem, error) {
+	row := q.db.QueryRow(ctx, finishAutopilotLarkDelivery,
+		arg.Status,
+		arg.ErrorCode,
+		arg.ID,
+		arg.ClaimToken,
 	)
 	var i InboxItem
 	err := row.Scan(
@@ -530,6 +716,53 @@ func (q *Queries) MarkAllInboxRead(ctx context.Context, arg MarkAllInboxReadPara
 	return result.RowsAffected(), nil
 }
 
+const markAutopilotLarkDeliveryDelivered = `-- name: MarkAutopilotLarkDeliveryDelivered :one
+UPDATE inbox_item
+SET details = jsonb_set(
+    details,
+    '{lark_delivery}',
+    COALESCE(details -> 'lark_delivery', '{}'::jsonb) || jsonb_build_object(
+        'status', 'delivered',
+        'delivered_at', now(),
+        'claim_token', NULL,
+        'claim_expires_at', NULL,
+        'error_code', NULL
+    ),
+    true
+)
+WHERE id = $1
+  AND details #>> '{lark_delivery,claim_token}' = $2::text
+RETURNING id, workspace_id, recipient_type, recipient_id, type, severity, issue_id, title, body, read, archived, created_at, actor_type, actor_id, details
+`
+
+type MarkAutopilotLarkDeliveryDeliveredParams struct {
+	ID         pgtype.UUID `json:"id"`
+	ClaimToken string      `json:"claim_token"`
+}
+
+func (q *Queries) MarkAutopilotLarkDeliveryDelivered(ctx context.Context, arg MarkAutopilotLarkDeliveryDeliveredParams) (InboxItem, error) {
+	row := q.db.QueryRow(ctx, markAutopilotLarkDeliveryDelivered, arg.ID, arg.ClaimToken)
+	var i InboxItem
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.RecipientType,
+		&i.RecipientID,
+		&i.Type,
+		&i.Severity,
+		&i.IssueID,
+		&i.Title,
+		&i.Body,
+		&i.Read,
+		&i.Archived,
+		&i.CreatedAt,
+		&i.ActorType,
+		&i.ActorID,
+		&i.Details,
+	)
+	return i, err
+}
+
 const markInboxRead = `-- name: MarkInboxRead :one
 UPDATE inbox_item SET read = true
 WHERE id = $1
@@ -538,6 +771,60 @@ RETURNING id, workspace_id, recipient_type, recipient_id, type, severity, issue_
 
 func (q *Queries) MarkInboxRead(ctx context.Context, id pgtype.UUID) (InboxItem, error) {
 	row := q.db.QueryRow(ctx, markInboxRead, id)
+	var i InboxItem
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.RecipientType,
+		&i.RecipientID,
+		&i.Type,
+		&i.Severity,
+		&i.IssueID,
+		&i.Title,
+		&i.Body,
+		&i.Read,
+		&i.Archived,
+		&i.CreatedAt,
+		&i.ActorType,
+		&i.ActorID,
+		&i.Details,
+	)
+	return i, err
+}
+
+const retryAutopilotLarkDelivery = `-- name: RetryAutopilotLarkDelivery :one
+UPDATE inbox_item
+SET details = jsonb_set(
+    details,
+    '{lark_delivery}',
+    COALESCE(details -> 'lark_delivery', '{}'::jsonb) || jsonb_build_object(
+        'status', 'retry',
+        'available_at', $1::timestamptz,
+        'claim_token', NULL,
+        'claim_expires_at', NULL,
+        'error_code', $2::text
+    ),
+    true
+)
+WHERE id = $3
+  AND details #>> '{lark_delivery,claim_token}' = $4::text
+RETURNING id, workspace_id, recipient_type, recipient_id, type, severity, issue_id, title, body, read, archived, created_at, actor_type, actor_id, details
+`
+
+type RetryAutopilotLarkDeliveryParams struct {
+	AvailableAt pgtype.Timestamptz `json:"available_at"`
+	ErrorCode   string             `json:"error_code"`
+	ID          pgtype.UUID        `json:"id"`
+	ClaimToken  string             `json:"claim_token"`
+}
+
+func (q *Queries) RetryAutopilotLarkDelivery(ctx context.Context, arg RetryAutopilotLarkDeliveryParams) (InboxItem, error) {
+	row := q.db.QueryRow(ctx, retryAutopilotLarkDelivery,
+		arg.AvailableAt,
+		arg.ErrorCode,
+		arg.ID,
+		arg.ClaimToken,
+	)
 	var i InboxItem
 	err := row.Scan(
 		&i.ID,

@@ -192,6 +192,7 @@ type Autopilot struct {
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
 	AssigneeType       string             `json:"assignee_type"`
 	ProjectID          pgtype.UUID        `json:"project_id"`
+	NotificationConfig []byte             `json:"notification_config"`
 }
 
 type AutopilotCollaborator struct {

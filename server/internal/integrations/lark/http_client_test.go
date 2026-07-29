@@ -241,6 +241,64 @@ func TestHTTPClient_IsConfigured(t *testing.T) {
 	}
 }
 
+func TestHTTPClient_SendUserNotificationCardUsesOpenID(t *testing.T) {
+	fake := newLarkFake(t)
+	fake.stubToken("tok_notify", 7200)
+	fake.stubSend(map[string]any{"code": 0, "msg": "ok"}, func(r *http.Request, body map[string]string) {
+		if got := r.URL.Query().Get("receive_id_type"); got != "open_id" {
+			t.Errorf("receive_id_type = %q, want open_id", got)
+		}
+		if body["receive_id"] != "ou_creator" {
+			t.Errorf("receive_id = %q", body["receive_id"])
+		}
+		if body["msg_type"] != "interactive" {
+			t.Errorf("msg_type = %q", body["msg_type"])
+		}
+		if strings.Contains(body["content"], "secret_xx") {
+			t.Fatal("card content leaked installation secret")
+		}
+		var card map[string]any
+		if err := json.Unmarshal([]byte(body["content"]), &card); err != nil {
+			t.Fatalf("decode card: %v", err)
+		}
+		header, _ := card["header"].(map[string]any)
+		title, _ := header["title"].(map[string]any)
+		if title["content"] != "自动化已完成" {
+			t.Errorf("card title = %#v", title["content"])
+		}
+	})
+	c := newTestClient(fake, time.Now)
+	err := c.SendUserNotificationCard(context.Background(), UserNotificationParams{
+		InstallationID: testCreds(),
+		OpenID:         OpenID("ou_creator"),
+		Title:          "自动化已完成",
+		Markdown:       "**日报** 已运行完成。",
+		Summary:        "自动化已完成：日报",
+		ActionURL:      "https://app.example.com/acme/autopilots/ap-1",
+		ActionText:     "查看详情",
+	})
+	if err != nil {
+		t.Fatalf("SendUserNotificationCard: %v", err)
+	}
+	if fake.sendN.Load() != 1 {
+		t.Fatalf("send count = %d, want 1", fake.sendN.Load())
+	}
+}
+
+func TestHTTPClient_SendUserNotificationCardRejectsUnsafeActionURL(t *testing.T) {
+	c := NewHTTPAPIClient(HTTPClientConfig{}).(*httpAPIClient)
+	err := c.SendUserNotificationCard(context.Background(), UserNotificationParams{
+		InstallationID: testCreds(),
+		OpenID:         OpenID("ou_creator"),
+		Title:          "Done",
+		Markdown:       "Completed",
+		ActionURL:      "javascript:alert(1)",
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid notification action url") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestHTTPClient_DownloadMessageResource(t *testing.T) {
 	fake := newLarkFake(t)
 	fake.stubToken("tok_resource", 7200)

@@ -49,6 +49,7 @@ services:
       - backend_uploads:/app/data/uploads
       - project_spaces:/app/data/project-spaces
       - project_imports:/app/data/project-imports
+      - lark_cli_state:/app/data/lark-cli-broker
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-multica}:${POSTGRES_PASSWORD:-multica}@postgres:5432/${POSTGRES_DB:-multica}?sslmode=disable
       PORT: "8080"
@@ -117,6 +118,10 @@ services:
       MULTICA_CHANNEL_BRAND_NAME: ${MULTICA_CHANNEL_BRAND_NAME:-}
       MULTICA_LARK_HTTP_BASE_URL: ${MULTICA_LARK_HTTP_BASE_URL:-}
       MULTICA_LARK_CALLBACK_BASE_URL: ${MULTICA_LARK_CALLBACK_BASE_URL:-}
+      # Optional: the backend image must contain this trusted binary. OAuth
+      # state stays in a backend-only volume and is never mounted by daemons.
+      MULTICA_LARK_CLI_PATH: ${MULTICA_LARK_CLI_PATH:-}
+      MULTICA_LARK_CLI_STATE_ROOT: ${MULTICA_LARK_CLI_STATE_ROOT:-/app/data/lark-cli-broker}
       # Slack bot integration. MULTICA_SLACK_SECRET_KEY is the opt-in: unset =
       # integration disabled. It decrypts the per-installation bot/app tokens,
       # which are brought by each workspace via OAuth/BYO and stored encrypted
@@ -153,3 +158,4 @@ volumes:
   backend_uploads:
   project_spaces:
   project_imports:
+  lark_cli_state:

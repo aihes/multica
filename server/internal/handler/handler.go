@@ -57,6 +57,13 @@ type dbExecutor interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// LarkTaskCommandBroker is the server-side lark-cli boundary used by Agent
+// tasks. The implementation owns all app/user credentials; callers provide
+// only server-attested identity plus a constrained command envelope.
+type LarkTaskCommandBroker interface {
+	Execute(context.Context, lark.CLIBrokerIdentity, lark.CLIBrokerRequest) (lark.CLIBrokerResult, error)
+}
+
 type Config struct {
 	AllowSignup         bool
 	AllowedEmails       []string
@@ -176,6 +183,7 @@ type Handler struct {
 	WebhookIPRateLimiter         WebhookRateLimiter
 	WebhookAbsoluteIPRateLimiter WebhookRateLimiter
 	WebhookDeliveryWorker        *WebhookDeliveryWorker
+	AutopilotNotificationWorker  *AutopilotNotificationWorker
 	CloudRuntime                 cloudRuntimeProxy
 	// Lark integration. All three are nil when the Lark master key
 	// (MULTICA_LARK_SECRET_KEY) is unset; the corresponding HTTP
@@ -184,6 +192,11 @@ type Handler struct {
 	// zero key. Wired in cmd/server/router.go after handler.New.
 	LarkInstallations *lark.InstallationService
 	LarkBindingTokens *lark.BindingTokenService
+	// LarkCLIBroker keeps lark-cli profiles and OAuth tokens on the API host.
+	// It is intentionally not mounted into daemon workspaces and never exposes
+	// App Secret/User Token environment variables to Agent subprocesses.
+	LarkCLIBroker      LarkTaskCommandBroker
+	LarkCLICredentials lark.CredentialsResolver
 	// LarkRegistration owns the device-flow install lifecycle: begin
 	// a registration session against accounts.feishu.cn, poll, and
 	// on success write lark_installation + the installer's
@@ -334,6 +347,7 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 		cfg: cfg,
 	}
 	h.WebhookDeliveryWorker = NewWebhookDeliveryWorker(h)
+	h.AutopilotNotificationWorker = NewAutopilotNotificationWorker(h)
 
 	// GitHub API snapshot pipeline for PR cards (MUL-5265). Built
 	// unconditionally but inert (every trigger no-ops) when the App private key

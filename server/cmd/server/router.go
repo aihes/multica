@@ -334,6 +334,24 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					Logger:           slog.Default(),
 				})
 				h.LarkAPIClient = larkClient
+				// Optional Agent-side lark-cli broker. The real lark-cli and
+				// its OAuth state live only on the API host; daemon tasks call
+				// it through their short-lived MULTICA_TOKEN. In particular,
+				// App Secret and user tokens are never copied into Agent env.
+				if cliPath := strings.TrimSpace(os.Getenv("MULTICA_LARK_CLI_PATH")); cliPath != "" {
+					cliBroker, cliErr := lark.NewCLIBroker(lark.CLIBrokerConfig{
+						BinaryPath: cliPath,
+						StateRoot:  strings.TrimSpace(os.Getenv("MULTICA_LARK_CLI_STATE_ROOT")),
+						Logger:     slog.Default(),
+					})
+					if cliErr != nil {
+						slog.Error("lark-cli agent broker disabled", "error", cliErr)
+					} else {
+						h.LarkCLIBroker = cliBroker
+						h.LarkCLICredentials = installSvc
+						slog.Info("lark-cli agent broker enabled")
+					}
+				}
 
 				// Channel-backed store: routes the lark package's DB seams
 				// onto the channel_* tables (MUL-3515). Interface-wired
@@ -1429,6 +1447,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			// thread (?id for a specific one, else the thread the session is in).
 			r.Get("/api/chat/history", h.GetChatChannelHistory)
 			r.Get("/api/chat/thread", h.GetChatThread)
+			r.Post("/api/agent/lark/command", h.PostAgentLarkCommand)
 
 			// Inbox
 			r.Route("/api/inbox", func(r chi.Router) {

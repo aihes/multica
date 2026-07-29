@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   Check,
+  Bell,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -35,10 +36,12 @@ import {
   PopoverDescription,
 } from "@multica/ui/components/ui/popover";
 import { Button } from "@multica/ui/components/ui/button";
+import { Switch } from "@multica/ui/components/ui/switch";
 import { useCurrentWorkspace } from "@multica/core/paths";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { agentListOptions, squadListOptions } from "@multica/core/workspace/queries";
 import { projectListOptions } from "@multica/core/projects/queries";
+import { larkInstallationsOptions } from "@multica/core/lark";
 import {
   useCreateAutopilot,
   useCreateAutopilotTrigger,
@@ -51,6 +54,7 @@ import type {
   AutopilotAssigneeType,
   AutopilotCollaborator,
   AutopilotExecutionMode,
+  AutopilotNotificationConfig,
   AutopilotTrigger,
 } from "@multica/core/types";
 import { TitleEditor, ContentEditor } from "../../editor";
@@ -84,6 +88,7 @@ export interface AutopilotInitial {
   assignee_id: string;
   execution_mode: AutopilotExecutionMode;
   subscriber_user_ids?: string[];
+  notification_config?: AutopilotNotificationConfig;
 }
 
 export type AutopilotDialogProps =
@@ -142,6 +147,7 @@ export function AutopilotDialog(props: AutopilotDialogProps) {
   const { data: agents = [] } = useQuery(agentListOptions(wsId));
   const { data: squads = [] } = useQuery(squadListOptions(wsId));
   const { data: projects = [] } = useQuery(projectListOptions(wsId));
+  const { data: larkData } = useQuery(larkInstallationsOptions(wsId));
   const [isExpanded, setIsExpanded] = useState(false);
 
   const isCreate = props.mode === "create";
@@ -161,6 +167,22 @@ export function AutopilotDialog(props: AutopilotDialogProps) {
   );
   const [subscriberUserIds, setSubscriberUserIds] = useState<string[]>(
     initial.subscriber_user_ids ?? [],
+  );
+  const initialNotificationsEnabled = isCreate
+    ? true
+    : Boolean(initial.notification_config?.channels?.inbox);
+  const [notificationsEnabled, setNotificationsEnabled] = useState(
+    initialNotificationsEnabled,
+  );
+  const [larkNotificationsEnabled, setLarkNotificationsEnabled] = useState(
+    Boolean(initial.notification_config?.channels?.lark),
+  );
+  const activeLarkInstallations = useMemo(
+    () => (larkData?.installations ?? []).filter((installation) => installation.status === "active"),
+    [larkData?.installations],
+  );
+  const [larkInstallationId, setLarkInstallationId] = useState(
+    initial.notification_config?.lark_installation_id ?? "",
   );
 
   const initialCfg: ScheduleConfig = (() => {
@@ -255,7 +277,21 @@ export function AutopilotDialog(props: AutopilotDialogProps) {
     title.trim().length > 0 &&
     assigneeId.length > 0 &&
     !submitting &&
+    (!larkNotificationsEnabled ||
+      activeLarkInstallations.some((installation) => installation.id === larkInstallationId)) &&
     (!scheduleWillBeWritten || scheduleGate.scheduleValid);
+
+  const notificationConfig: AutopilotNotificationConfig = notificationsEnabled
+    ? {
+        recipient_mode: "creator",
+        channels: {
+          inbox: true,
+          lark: larkNotificationsEnabled,
+        },
+        events: ["completed", "failed", "skipped"],
+        lark_installation_id: larkNotificationsEnabled ? larkInstallationId : null,
+      }
+    : {};
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
@@ -277,6 +313,7 @@ export function AutopilotDialog(props: AutopilotDialogProps) {
             user_type: "member" as const,
             user_id,
           })),
+          notification_config: notificationConfig,
         });
         let triggerOk = true;
         let triggerErrMessage: string | null = null;
@@ -330,6 +367,7 @@ export function AutopilotDialog(props: AutopilotDialogProps) {
             user_type: "member" as const,
             user_id,
           })),
+          notification_config: notificationConfig,
         });
         let triggerOk = true;
         let triggerErrMessage: string | null = null;
@@ -569,6 +607,29 @@ export function AutopilotDialog(props: AutopilotDialogProps) {
                 onChange={setProjectId}
               />
             )}
+
+            <NotificationSection
+              enabled={notificationsEnabled}
+              onEnabledChange={(enabled) => {
+                setNotificationsEnabled(enabled);
+                if (!enabled) setLarkNotificationsEnabled(false);
+              }}
+              larkEnabled={larkNotificationsEnabled}
+              onLarkEnabledChange={(enabled) => {
+                setLarkNotificationsEnabled(enabled);
+                if (enabled && !larkInstallationId && activeLarkInstallations.length === 1) {
+                  setLarkInstallationId(activeLarkInstallations[0]?.id ?? "");
+                }
+              }}
+              installations={activeLarkInstallations.map((installation) => ({
+                id: installation.id,
+                label:
+                  agents.find((agent) => agent.id === installation.agent_id)?.name ??
+                  installation.app_id,
+              }))}
+              installationId={larkInstallationId}
+              onInstallationChange={setLarkInstallationId}
+            />
 
             {executionMode === "create_issue" && (
               <SubscribersSection
@@ -832,6 +893,95 @@ function SubscribersSection({
         selectedIds={selectedUserIds}
         onChange={onChange}
       />
+    </div>
+  );
+}
+
+function NotificationSection({
+  enabled,
+  onEnabledChange,
+  larkEnabled,
+  onLarkEnabledChange,
+  installations,
+  installationId,
+  onInstallationChange,
+}: {
+  enabled: boolean;
+  onEnabledChange: (enabled: boolean) => void;
+  larkEnabled: boolean;
+  onLarkEnabledChange: (enabled: boolean) => void;
+  installations: Array<{ id: string; label: string }>;
+  installationId: string;
+  onInstallationChange: (id: string) => void;
+}) {
+  const { t } = useT("autopilots");
+  return (
+    <div>
+      <SectionLabel>{t(($) => $.dialog.section_notifications)}</SectionLabel>
+      <div className="rounded-md border bg-background">
+        <div className="flex items-start gap-3 px-3 py-2.5">
+          <Bell className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium">
+              {t(($) => $.dialog.notify_creator)}
+            </div>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              {t(($) => $.dialog.notify_creator_hint)}
+            </p>
+          </div>
+          <Switch
+            checked={enabled}
+            aria-label={t(($) => $.dialog.notify_creator)}
+            onCheckedChange={onEnabledChange}
+          />
+        </div>
+
+        {enabled && (
+          <div className="border-t px-3 py-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-medium">
+                  {t(($) => $.dialog.notify_lark)}
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {t(($) => $.dialog.notify_lark_hint)}
+                </p>
+              </div>
+              <Switch
+                checked={larkEnabled}
+                disabled={installations.length === 0}
+                aria-label={t(($) => $.dialog.notify_lark)}
+                onCheckedChange={onLarkEnabledChange}
+              />
+            </div>
+            {installations.length === 0 ? (
+              <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">
+                {t(($) => $.dialog.notify_lark_unavailable)}
+              </p>
+            ) : larkEnabled ? (
+              <label className="mt-2 block">
+                <span className="sr-only">
+                  {t(($) => $.dialog.notify_lark_bot)}
+                </span>
+                <select
+                  value={installationId}
+                  onChange={(event) => onInstallationChange(event.target.value)}
+                  className="h-9 w-full rounded-md border bg-background px-2.5 text-sm outline-none focus:border-primary"
+                >
+                  <option value="">
+                    {t(($) => $.dialog.notify_lark_select)}
+                  </option>
+                  {installations.map((installation) => (
+                    <option key={installation.id} value={installation.id}>
+                      {installation.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

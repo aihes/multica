@@ -520,6 +520,100 @@ func (c *httpAPIClient) SendBindingPromptCard(ctx context.Context, p BindingProm
 	return nil
 }
 
+// SendUserNotificationCard posts a one-shot product notification directly to
+// a bound user's open_id. The caller resolves the binding at send time, so a
+// changed or revoked binding cannot leave a stale provider identifier embedded
+// in a scheduled Autopilot definition.
+func (c *httpAPIClient) SendUserNotificationCard(ctx context.Context, p UserNotificationParams) error {
+	if p.OpenID == "" {
+		return errors.New("lark http client: missing open_id")
+	}
+	if strings.TrimSpace(p.Title) == "" {
+		return errors.New("lark http client: missing notification title")
+	}
+	if strings.TrimSpace(p.Markdown) == "" {
+		return errors.New("lark http client: missing notification body")
+	}
+	if p.ActionURL != "" {
+		u, err := url.Parse(p.ActionURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return errors.New("lark http client: invalid notification action url")
+		}
+	}
+
+	elements := []any{
+		map[string]any{
+			"tag": "div",
+			"text": map[string]any{
+				"tag":     "lark_md",
+				"content": p.Markdown,
+			},
+		},
+	}
+	if p.ActionURL != "" {
+		actionText := strings.TrimSpace(p.ActionText)
+		if actionText == "" {
+			actionText = "查看详情"
+		}
+		elements = append(elements, map[string]any{
+			"tag": "action",
+			"actions": []any{
+				map[string]any{
+					"tag":  "button",
+					"text": map[string]any{"tag": "plain_text", "content": actionText},
+					"type": "primary",
+					"url":  p.ActionURL,
+				},
+			},
+		})
+	}
+	card := map[string]any{
+		"config": map[string]any{"wide_screen_mode": true},
+		"header": map[string]any{
+			"template": "turquoise",
+			"title":    map[string]any{"tag": "plain_text", "content": p.Title},
+		},
+		"elements": elements,
+	}
+	if p.Summary != "" {
+		card["config"] = map[string]any{
+			"wide_screen_mode": true,
+			"summary":          map[string]any{"content": p.Summary},
+		}
+	}
+	cardJSON, err := json.Marshal(card)
+	if err != nil {
+		return fmt.Errorf("lark http client: encode user notification: %w", err)
+	}
+
+	token, err := c.tenantAccessToken(ctx, p.InstallationID)
+	if err != nil {
+		return err
+	}
+	q := url.Values{}
+	q.Set("receive_id_type", "open_id")
+	body := map[string]string{
+		"receive_id": string(p.OpenID),
+		"msg_type":   "interactive",
+		"content":    string(cardJSON),
+	}
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	path := "/open-apis/im/v1/messages?" + q.Encode()
+	if err := c.doJSON(ctx, c.resolveBaseURL(p.InstallationID), http.MethodPost, path, token, body, &resp); err != nil {
+		return fmt.Errorf("lark http client: send user notification: %w", err)
+	}
+	if resp.Code != 0 {
+		if isTokenError(resp.Code) {
+			c.invalidateToken(p.InstallationID.AppID)
+		}
+		return &APIError{Op: "send user notification", Code: resp.Code, Msg: resp.Msg}
+	}
+	return nil
+}
+
 // GetBotInfo calls /open-apis/bot/v3/info to learn the Bot's
 // per-installation `open_id` and then /open-apis/contact/v3/users/
 // {open_id}?user_id_type=open_id to resolve its stable `union_id`.

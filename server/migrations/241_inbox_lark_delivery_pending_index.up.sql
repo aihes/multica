@@ -1,0 +1,1 @@
+CREATE INDEX CONCURRENTLY idx_inbox_lark_delivery_pending ON inbox_item (((details #>> '{lark_delivery,status}')), ((details #>> '{lark_delivery,available_at}')), created_at) WHERE details #>> '{lark_delivery,status}' IN ('pending', 'retry', 'processing');

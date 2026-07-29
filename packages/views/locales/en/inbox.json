@@ -50,7 +50,10 @@
     "reaction_added": "Reacted",
     "quick_create_done": "Created with agent",
     "quick_create_failed": "Create with agent failed",
-    "quick_create_unconfirmed": "Create with agent unconfirmed"
+    "quick_create_unconfirmed": "Create with agent unconfirmed",
+    "autopilot_run_completed": "Automation completed",
+    "autopilot_run_failed": "Automation failed",
+    "autopilot_run_skipped": "Automation skipped"
   },
   "labels": {
     "set_status_to": "Set status to",

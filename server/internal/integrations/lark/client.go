@@ -131,6 +131,27 @@ type APIClient interface {
 	DeleteMessageReaction(ctx context.Context, p DeleteReactionParams) error
 }
 
+// UserNotificationSender is the optional direct-user outbound surface used by
+// background product notifications. It is intentionally separate from
+// APIClient so existing fakes that only exercise conversational messaging do
+// not gain an unrelated required method.
+type UserNotificationSender interface {
+	SendUserNotificationCard(ctx context.Context, p UserNotificationParams) error
+}
+
+// UserNotificationParams addresses a bound human by the installation-scoped
+// open_id resolved immediately before sending. Callers must never persist the
+// OpenID in an Autopilot definition.
+type UserNotificationParams struct {
+	InstallationID InstallationCredentials
+	OpenID         OpenID
+	Title          string
+	Markdown       string
+	Summary        string
+	ActionURL      string
+	ActionText     string
+}
+
 // ListMessagesParams selects a bounded, recent window of messages in a
 // single Lark chat for the group-context prefetch. Only the fields the
 // enricher needs today are exposed (ChatID, ThreadID, PageSize, EndTime);

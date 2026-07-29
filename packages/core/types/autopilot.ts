@@ -23,6 +23,20 @@ export type AutopilotRunStatus =
 
 export type AutopilotRunSource = "schedule" | "manual" | "webhook" | "api";
 
+export type AutopilotNotificationEvent = "completed" | "failed" | "skipped";
+
+// Empty objects are the backwards-compatible disabled state returned for
+// Autopilots created before creator notifications were introduced.
+export interface AutopilotNotificationConfig {
+  recipient_mode?: "creator";
+  channels?: {
+    inbox?: boolean;
+    lark?: boolean;
+  };
+  events?: AutopilotNotificationEvent[];
+  lark_installation_id?: string | null;
+}
+
 export interface Autopilot {
   id: string;
   workspace_id: string;
@@ -39,6 +53,7 @@ export interface Autopilot {
   last_run_at: string | null;
   created_at: string;
   updated_at: string;
+  notification_config?: AutopilotNotificationConfig;
   // List-endpoint-only derived fields; absent on detail/create/update
   // responses and on older servers. Enabled triggers only. `trigger_kinds`
   // and `last_run_status` are server-driven strings — render unknown values
@@ -148,6 +163,7 @@ export interface CreateAutopilotRequest {
   execution_mode: AutopilotExecutionMode;
   issue_title_template?: string;
   subscribers?: AutopilotSubscriberInput[];
+  notification_config?: AutopilotNotificationConfig;
 }
 
 export interface UpdateAutopilotRequest {
@@ -164,6 +180,7 @@ export interface UpdateAutopilotRequest {
   // When present, fully replaces the autopilot's subscriber template;
   // omit to leave it untouched.
   subscribers?: AutopilotSubscriberInput[];
+  notification_config?: AutopilotNotificationConfig;
 }
 
 export interface CreateAutopilotTriggerRequest {

@@ -55,6 +55,124 @@ INSERT INTO inbox_item (
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 RETURNING *;
 
+-- name: CreateAutopilotRunInboxItem :one
+-- A terminal Autopilot run produces at most one creator notification. The
+-- partial unique index on details.autopilot_run_id makes every terminal path
+-- idempotent without introducing a second delivery table.
+INSERT INTO inbox_item (
+    workspace_id, recipient_type, recipient_id,
+    type, severity, issue_id, title, body,
+    actor_type, actor_id, details
+) VALUES (
+    sqlc.arg('workspace_id'), 'member', sqlc.arg('recipient_id'),
+    sqlc.arg('type'), sqlc.arg('severity'), sqlc.narg('issue_id'),
+    sqlc.arg('title'), sqlc.narg('body'),
+    'system', NULL, sqlc.arg('details')::jsonb
+)
+ON CONFLICT DO NOTHING
+RETURNING *;
+
+-- name: ClaimPendingAutopilotLarkDelivery :one
+-- Claims one due creator notification. A processing row becomes eligible again
+-- after its JSON lease expires, so a process restart cannot strand delivery.
+WITH candidate AS (
+    SELECT id
+    FROM inbox_item
+    WHERE recipient_type = 'member'
+      AND details ->> 'source' = 'autopilot'
+      AND (
+          (
+              details #>> '{lark_delivery,status}' IN ('pending', 'retry')
+              AND COALESCE(
+                  NULLIF(details #>> '{lark_delivery,available_at}', '')::timestamptz,
+                  created_at
+              ) <= now()
+          )
+          OR (
+              details #>> '{lark_delivery,status}' = 'processing'
+              AND COALESCE(
+                  NULLIF(details #>> '{lark_delivery,claim_expires_at}', '')::timestamptz,
+                  '-infinity'::timestamptz
+              ) <= now()
+          )
+      )
+    ORDER BY created_at ASC
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1
+),
+lease AS (
+    SELECT id, gen_random_uuid()::text AS claim_token
+    FROM candidate
+)
+UPDATE inbox_item AS i
+SET details = jsonb_set(
+    i.details,
+    '{lark_delivery}',
+    COALESCE(i.details -> 'lark_delivery', '{}'::jsonb) || jsonb_build_object(
+        'status', 'processing',
+        'attempts', COALESCE((i.details #>> '{lark_delivery,attempts}')::int, 0) + 1,
+        'claim_token', lease.claim_token,
+        'claim_expires_at', now() + interval '2 minutes'
+    ),
+    true
+)
+FROM lease
+WHERE i.id = lease.id
+RETURNING i.*;
+
+-- name: MarkAutopilotLarkDeliveryDelivered :one
+UPDATE inbox_item
+SET details = jsonb_set(
+    details,
+    '{lark_delivery}',
+    COALESCE(details -> 'lark_delivery', '{}'::jsonb) || jsonb_build_object(
+        'status', 'delivered',
+        'delivered_at', now(),
+        'claim_token', NULL,
+        'claim_expires_at', NULL,
+        'error_code', NULL
+    ),
+    true
+)
+WHERE id = sqlc.arg('id')
+  AND details #>> '{lark_delivery,claim_token}' = sqlc.arg('claim_token')::text
+RETURNING *;
+
+-- name: RetryAutopilotLarkDelivery :one
+UPDATE inbox_item
+SET details = jsonb_set(
+    details,
+    '{lark_delivery}',
+    COALESCE(details -> 'lark_delivery', '{}'::jsonb) || jsonb_build_object(
+        'status', 'retry',
+        'available_at', sqlc.arg('available_at')::timestamptz,
+        'claim_token', NULL,
+        'claim_expires_at', NULL,
+        'error_code', sqlc.arg('error_code')::text
+    ),
+    true
+)
+WHERE id = sqlc.arg('id')
+  AND details #>> '{lark_delivery,claim_token}' = sqlc.arg('claim_token')::text
+RETURNING *;
+
+-- name: FinishAutopilotLarkDelivery :one
+UPDATE inbox_item
+SET details = jsonb_set(
+    details,
+    '{lark_delivery}',
+    COALESCE(details -> 'lark_delivery', '{}'::jsonb) || jsonb_build_object(
+        'status', sqlc.arg('status')::text,
+        'claim_token', NULL,
+        'claim_expires_at', NULL,
+        'error_code', sqlc.arg('error_code')::text
+    ),
+    true
+)
+WHERE id = sqlc.arg('id')
+  AND details #>> '{lark_delivery,claim_token}' = sqlc.arg('claim_token')::text
+RETURNING *;
+
 -- name: MarkInboxRead :one
 UPDATE inbox_item SET read = true
 WHERE id = $1
