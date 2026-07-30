@@ -2782,13 +2782,18 @@ func (s *TaskService) CompleteTask(ctx context.Context, taskID pgtype.UUID, resu
 			if sessionID != "" {
 				sessionRuntimeID = t.RuntimeID
 			}
+			var skillBundleFingerprint pgtype.Text
+			if sessionID != "" && t.SkillBundleFingerprint.Valid {
+				skillBundleFingerprint = t.SkillBundleFingerprint
+			}
 			// COALESCE in SQL guarantees empty inputs don't wipe the
 			// existing resume pointer; we still surface DB errors.
 			if err := qtx.UpdateChatSessionSession(ctx, db.UpdateChatSessionSessionParams{
-				ID:        t.ChatSessionID,
-				SessionID: pgtype.Text{String: sessionID, Valid: sessionID != ""},
-				WorkDir:   pgtype.Text{String: workDir, Valid: workDir != ""},
-				RuntimeID: sessionRuntimeID,
+				ID:                     t.ChatSessionID,
+				SessionID:              pgtype.Text{String: sessionID, Valid: sessionID != ""},
+				WorkDir:                pgtype.Text{String: workDir, Valid: workDir != ""},
+				RuntimeID:              sessionRuntimeID,
+				SkillBundleFingerprint: skillBundleFingerprint,
 			}); err != nil {
 				return fmt.Errorf("update chat session resume pointer: %w", err)
 			}
@@ -3185,10 +3190,11 @@ func (s *TaskService) FailTask(ctx context.Context, taskID pgtype.UUID, errMsg, 
 				sessionRuntimeID = t.RuntimeID
 			}
 			if err := qtx.UpdateChatSessionSession(ctx, db.UpdateChatSessionSessionParams{
-				ID:        t.ChatSessionID,
-				SessionID: pgtype.Text{String: sessionID, Valid: sessionID != ""},
-				WorkDir:   pgtype.Text{String: workDir, Valid: workDir != ""},
-				RuntimeID: sessionRuntimeID,
+				ID:                     t.ChatSessionID,
+				SessionID:              pgtype.Text{String: sessionID, Valid: sessionID != ""},
+				WorkDir:                pgtype.Text{String: workDir, Valid: workDir != ""},
+				RuntimeID:              sessionRuntimeID,
+				SkillBundleFingerprint: pgtype.Text{},
 			}); err != nil {
 				return fmt.Errorf("update chat session resume pointer: %w", err)
 			}

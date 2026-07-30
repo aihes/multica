@@ -133,6 +133,7 @@ UPDATE chat_session
 SET session_id = COALESCE(sqlc.narg('session_id'), session_id),
     work_dir = COALESCE(sqlc.narg('work_dir'), work_dir),
     runtime_id = COALESCE(sqlc.narg('runtime_id'), runtime_id),
+    skill_bundle_fingerprint = COALESCE(sqlc.narg('skill_bundle_fingerprint'), skill_bundle_fingerprint),
     updated_at = now()
 WHERE id = sqlc.arg('id');
 

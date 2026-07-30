@@ -329,6 +329,26 @@ func TestBuildChatPromptChannelAwareness(t *testing.T) {
 			t.Fatalf("web-only chat prompt should not mention channel history, got:\n%s", out)
 		}
 	})
+
+	t.Run("feishu prompt repeats isolated lark cli contract", func(t *testing.T) {
+		out := buildChatPrompt(Task{
+			ChatSessionID:   "sess-1",
+			ChatChannelType: execenv.ChannelTypeFeishu,
+			ChatMessage:     "创建一个多维表格",
+		})
+		for _, want := range []string{
+			"sender-isolated Multica `lark-cli` shim",
+			"lark-cli auth status --verify",
+			"multica-lark-documents",
+			"multica-lark-base",
+			"lark-cli base +base-create",
+			"never substitute `bitable`, `sheets`",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("Feishu prompt missing %q\n--- output ---\n%s", want, out)
+			}
+		}
+	})
 }
 
 // TestBuildChatPromptNoNarrationOnEveryChannel pins the THIRD axis of the chat

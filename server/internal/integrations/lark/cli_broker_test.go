@@ -374,6 +374,31 @@ func TestValidateCLIBrokerCommandSecurityBoundary(t *testing.T) {
 			wantErr: "not allowed",
 		},
 		{
+			name:    "guessed base plus create alias",
+			req:     CLIBrokerRequest{Args: []string{"base", "+create", "--name", "Test"}},
+			wantErr: "not allowed",
+		},
+		{
+			name:    "guessed base create alias",
+			req:     CLIBrokerRequest{Args: []string{"base", "create", "--name", "Test"}},
+			wantErr: "not allowed",
+		},
+		{
+			name:    "guessed base app create alias",
+			req:     CLIBrokerRequest{Args: []string{"base", "app", "create", "--name", "Test"}},
+			wantErr: "not allowed",
+		},
+		{
+			name:    "bitable alias",
+			req:     CLIBrokerRequest{Args: []string{"bitable", "+create", "--name", "Test"}},
+			wantErr: "not allowed",
+		},
+		{
+			name:    "sheets alias",
+			req:     CLIBrokerRequest{Args: []string{"sheets", "+create", "--name", "Test"}},
+			wantErr: "not allowed",
+		},
+		{
 			name:    "base record update",
 			req:     CLIBrokerRequest{Args: []string{"base", "+record-upsert", "--base-token", "bas_x", "--table-id", "tbl_x", "--record-id", "rec_x", "--json", `{"Name":"changed"}`}},
 			wantErr: "updating an existing",

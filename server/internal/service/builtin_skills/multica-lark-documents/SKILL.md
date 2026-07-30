@@ -7,11 +7,11 @@ allowed-tools: Bash(lark-cli *)
 
 # Feishu documents from a Multica Agent task
 
-Use the task-provided `lark-cli` command with native lark-cli syntax. It is a
-credential-free compatibility shim: Multica resolves the current message
-sender and this Agent's Feishu installation from the task token, then runs the
-real lark-cli on the API host. App Secret, access tokens, refresh tokens,
-profiles, and token files are never available in this workspace.
+This is Multica's isolated `lark-cli`, not the server's unrestricted bare
+binary. Use only the task-provided `lark-cli` compatibility shim. Multica
+resolves the current message sender and this Agent's Feishu installation from
+the task token, then runs the real CLI on the API host. App Secret, access
+tokens, refresh tokens, and profiles are hidden; token files are never available in this workspace.
 
 This capability exists only for a directly initiated Feishu conversation. Do
 not copy channel identity variables into commands and do not ask the user for an
@@ -32,7 +32,7 @@ sent this message; a mismatch is revoked instead of reused.
 
 ## Authorization
 
-Check current authorization:
+Every operation starts by checking the current sender's authorization:
 
 ```bash
 lark-cli auth status --verify
@@ -84,6 +84,14 @@ lark-cli skills read lark-doc references/lark-doc-update.md
 
 ## Supported operations
 
+Use this capability router. Do not translate commands from other CLIs:
+
+| Need | Command family |
+| --- | --- |
+| Documents | `docs +search`, `docs +fetch`, `docs +create`, `docs +update` |
+| Drive | `drive +search`, `drive +inspect` |
+| Base (多维表格) | Read and follow `multica-lark-base`; creation is only `base +base-create` |
+
 ```bash
 lark-cli docs +search --query "quarterly review"
 lark-cli docs +fetch --doc "<URL-or-token>" --doc-format markdown
@@ -92,7 +100,8 @@ lark-cli drive +inspect --url "<URL-or-token>"
 ```
 
 Create and update bodies must travel through stdin with `--content -`; do not
-place document content in process arguments:
+place document content in process arguments. Use structured document content,
+not plain prose passed as an argument:
 
 ```bash
 printf '%s' '<title>Weekly report</title><text>...</text>' |
@@ -103,6 +112,13 @@ printf '%s' '<text>New section</text>' |
     --command append --content -
 ```
 
+After creation, always fetch the returned document and verify that its body is
+non-empty. A returned URL proves only that the document object exists:
+
+```bash
+lark-cli docs +fetch --doc "<returned-URL-or-token>" --doc-format markdown
+```
+
 Safe update operations are `append`, non-empty `str_replace`,
 `block_insert_after`, and `block_replace`. Whole-document overwrite, delete,
 move, history revert, raw API, profile/config access, `--yes`, local file paths,
@@ -111,6 +127,13 @@ mail, calendar, contacts, and arbitrary IM operations are intentionally blocked.
 Feishu Base (多维表格) creation and reads are documented separately in the
 `multica-lark-base` skill. Use that skill instead of guessing Base commands.
 
-If the broker rejects a command, do not work around it with curl, another
-lark-cli binary, token files, environment inspection, or raw OpenAPI calls.
-Explain the unsupported operation and ask for a product capability extension.
+Never try `base +create`, `base create`, `base app create`,
+`bitable +create`, or `sheets +create`. Do not use `--help`, `strings`,
+environment-variable scanning, raw APIs, or another binary to discover or
+bypass the broker.
+
+If the broker rejects a command, first re-read this Skill (and
+`multica-lark-base` for Base work) and check the exact command spelling. A
+rejected guessed alias does not prove that the product capability is disabled.
+Only after the documented command is rejected should you explain the unsupported
+operation and request a reviewed capability extension.

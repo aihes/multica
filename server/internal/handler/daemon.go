@@ -238,6 +238,97 @@ func workspaceReposVersion(repos []RepoData) string {
 	return hex.EncodeToString(sum[:])
 }
 
+type skillFingerprintRef struct {
+	ID     string `json:"id"`
+	Source string `json:"source"`
+	Hash   string `json:"hash"`
+}
+
+type disabledSkillFingerprintRef struct {
+	Provider string `json:"provider"`
+	Root     string `json:"root"`
+	Key      string `json:"key"`
+	Name     string `json:"name,omitempty"`
+	Plugin   string `json:"plugin,omitempty"`
+}
+
+// effectiveSkillBundleFingerprint identifies the exact Skill policy visible to
+// one claimed runtime. Bundle hashes already cover SKILL.md plus supporting
+// files; the separately sorted disabled set covers runtime-local skills that
+// the Agent is forbidden to inherit. Runtime IDs are deliberately excluded:
+// moving an otherwise identical Agent policy to another runtime should not
+// manufacture a content change.
+func effectiveSkillBundleFingerprint(refs []service.AgentSkillRefData, disabled []DisabledRuntimeSkill) string {
+	skills := make([]skillFingerprintRef, 0, len(refs))
+	for _, ref := range refs {
+		skills = append(skills, skillFingerprintRef{
+			ID:     ref.ID,
+			Source: ref.Source,
+			Hash:   ref.Hash,
+		})
+	}
+	sort.Slice(skills, func(i, j int) bool {
+		if skills[i].Source != skills[j].Source {
+			return skills[i].Source < skills[j].Source
+		}
+		if skills[i].ID != skills[j].ID {
+			return skills[i].ID < skills[j].ID
+		}
+		return skills[i].Hash < skills[j].Hash
+	})
+
+	disabledRefs := make([]disabledSkillFingerprintRef, 0, len(disabled))
+	for _, skill := range disabled {
+		disabledRefs = append(disabledRefs, disabledSkillFingerprintRef{
+			Provider: skill.Provider,
+			Root:     skill.Root,
+			Key:      skill.Key,
+			Name:     skill.Name,
+			Plugin:   skill.Plugin,
+		})
+	}
+	sort.Slice(disabledRefs, func(i, j int) bool {
+		left, right := disabledRefs[i], disabledRefs[j]
+		if left.Provider != right.Provider {
+			return left.Provider < right.Provider
+		}
+		if left.Root != right.Root {
+			return left.Root < right.Root
+		}
+		if left.Plugin != right.Plugin {
+			return left.Plugin < right.Plugin
+		}
+		if left.Key != right.Key {
+			return left.Key < right.Key
+		}
+		return left.Name < right.Name
+	})
+
+	payload, err := json.Marshal(struct {
+		Version  int                           `json:"version"`
+		Skills   []skillFingerprintRef         `json:"skills"`
+		Disabled []disabledSkillFingerprintRef `json:"disabled"`
+	}{
+		Version:  1,
+		Skills:   skills,
+		Disabled: disabledRefs,
+	})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
+func mayResumeChatProviderSession(channelType, currentFingerprint string, storedFingerprint pgtype.Text) bool {
+	if channelType != string(channel.TypeFeishu) {
+		return true
+	}
+	return currentFingerprint != "" &&
+		storedFingerprint.Valid &&
+		storedFingerprint.String == currentFingerprint
+}
+
 func parseWorkspaceRepos(raw []byte) []RepoData {
 	if len(raw) == 0 {
 		return []RepoData{}
@@ -1596,6 +1687,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// in the capability-aware response built below.
 	deliveredCommentIDs = []pgtype.UUID{}
 	composioMCPEnabled := h.composioMCPAppsEnabled(r.Context())
+	currentSkillBundleFingerprint := ""
 	if composioMCPEnabled {
 		resp.ConnectedApps = parseRuntimeConnectedAppsForClaim(task.RuntimeConnectedApps, task.ID)
 	}
@@ -1638,6 +1730,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		if rc := bytes.TrimSpace(agent.RuntimeConfig); len(rc) > 0 && !bytes.Equal(rc, []byte("{}")) && !bytes.Equal(rc, []byte("null")) {
 			runtimeConfig = json.RawMessage(agent.RuntimeConfig)
 		}
+		disabledRuntimeSkills := disabledRuntimeSkillsFor(agent.DisabledRuntimeSkills, runtimeID, runtime.Provider)
 		resp.Agent = &TaskAgentData{
 			ID:                    uuidToString(agent.ID),
 			Name:                  agent.Name,
@@ -1649,19 +1742,17 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			ThinkingLevel:         agent.ThinkingLevel.String,
 			ServiceTier:           agent.ServiceTier.String,
 			RuntimeConfig:         runtimeConfig,
-			DisabledRuntimeSkills: disabledRuntimeSkillsFor(agent.DisabledRuntimeSkills, runtimeID, runtime.Provider),
+			DisabledRuntimeSkills: disabledRuntimeSkills,
 		}
+		bundles, skillRefs := h.TaskService.LoadAgentSkillBundles(r.Context(), task.AgentID)
+		currentSkillBundleFingerprint = effectiveSkillBundleFingerprint(skillRefs, disabledRuntimeSkills)
 		if useSkillRefs {
-			_, skillRefs := h.TaskService.LoadAgentSkillBundles(r.Context(), task.AgentID)
 			agentSkillCount = len(skillRefs)
 			resp.Agent.SkillRefs = skillRefs
 		} else {
-			skills := h.TaskService.LoadAgentSkills(r.Context(), task.AgentID)
-			agentSkillCount = len(skills)
-			builtinSkills := h.TaskService.BuiltinSkills()
-			builtinSkillCount = len(builtinSkills)
-			skills = append(skills, builtinSkills...)
-			resp.Agent.Skills = skills
+			builtinSkillCount = len(h.TaskService.BuiltinSkills())
+			agentSkillCount = len(bundles) - builtinSkillCount
+			resp.Agent.Skills = bundles
 		}
 	}
 
@@ -2108,6 +2199,39 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				}
 				break
 			}
+			if resp.ChatChannelType == string(channel.TypeFeishu) {
+				// A Feishu provider session may resume only against the exact
+				// Skill policy used on its last successful turn. Persist the
+				// current claim's fingerprint on the task so completion can
+				// promote it atomically with the new session pointer. No channel
+				// identity, credential, or Skill content is stored here.
+				if currentSkillBundleFingerprint == "" {
+					if _, cancelErr := h.TaskService.CancelTask(r.Context(), task.ID); cancelErr != nil {
+						slog.Error("task claim: cancel after Skill fingerprint failure failed",
+							"task_id", uuidToString(task.ID), "error", cancelErr)
+					}
+					return resp, deliveredCommentIDs, agentSkillCount, builtinSkillCount, &claimBuildFailure{
+						outcome: "error_skills",
+						status:  http.StatusInternalServerError,
+						message: "failed to fingerprint effective Agent skills",
+					}
+				}
+				if err := h.Queries.UpdateAgentTaskSkillBundleFingerprint(r.Context(), db.UpdateAgentTaskSkillBundleFingerprintParams{
+					ID:                     task.ID,
+					SkillBundleFingerprint: pgtype.Text{String: currentSkillBundleFingerprint, Valid: true},
+				}); err != nil {
+					if _, cancelErr := h.TaskService.CancelTask(r.Context(), task.ID); cancelErr != nil {
+						slog.Error("task claim: cancel after Skill fingerprint persistence failed",
+							"task_id", uuidToString(task.ID), "error", cancelErr)
+					}
+					return resp, deliveredCommentIDs, agentSkillCount, builtinSkillCount, &claimBuildFailure{
+						outcome: "error_skills",
+						status:  http.StatusInternalServerError,
+						message: "failed to persist effective Agent skills",
+					}
+				}
+				task.SkillBundleFingerprint = pgtype.Text{String: currentSkillBundleFingerprint, Valid: true}
+			}
 			// A web chat can opt into the same durable project context as an
 			// issue-bound task. Revalidate the soft reference in this workspace at
 			// claim time: a deleted/stale project degrades to workspace context and
@@ -2169,14 +2293,23 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				// otherwise a single failed turn would silently drop the entire
 				// conversation memory on the next message. The fallback also
 				// requires runtime to match.
-				if cs.SessionID.Valid && cs.RuntimeID.Valid && cs.RuntimeID == task.RuntimeID {
+				// A NULL stored fingerprint is intentionally a mismatch for
+				// Feishu. That refreshes every pre-rollout channel session exactly
+				// once on its next successful turn, while leaving visible chat and
+				// work-directory state intact.
+				allowProviderSessionResume := mayResumeChatProviderSession(
+					resp.ChatChannelType,
+					currentSkillBundleFingerprint,
+					cs.SkillBundleFingerprint,
+				)
+				if allowProviderSessionResume && cs.SessionID.Valid && cs.RuntimeID.Valid && cs.RuntimeID == task.RuntimeID {
 					resp.PriorSessionID = cs.SessionID.String
 				}
 				if cs.WorkDir.Valid {
 					resp.PriorWorkDir = cs.WorkDir.String
 				}
 				if prior, err := h.Queries.GetLastChatTaskSession(r.Context(), cs.ID); err == nil && prior.SessionID.Valid {
-					if resp.PriorSessionID == "" && prior.RuntimeID == task.RuntimeID {
+					if allowProviderSessionResume && resp.PriorSessionID == "" && prior.RuntimeID == task.RuntimeID {
 						resp.PriorSessionID = prior.SessionID.String
 					}
 					if prior.WorkDir.Valid && resp.PriorWorkDir == "" {

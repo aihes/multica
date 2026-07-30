@@ -429,6 +429,9 @@ func buildChatPrompt(task Task) string {
 			b.WriteString("Do these reads SILENTLY as an internal step — they are how you gather context, not part of your answer.\n")
 		} else {
 			fmt.Fprintf(&b, "Work from the context already provided to you below — Multica has no history reader for %s, so there is no command that can fetch more of this conversation. If you genuinely need earlier context that is not here, ask the user for it rather than guessing.\n", platform)
+			if task.ChatChannelType == execenv.ChannelTypeFeishu {
+				b.WriteString("This task has a sender-isolated Multica `lark-cli` shim. Before any Feishu operation run `lark-cli auth status --verify`. Use `multica-lark-documents` for documents/Drive and `multica-lark-base` for Base (多维表格). The only Base creation command is `lark-cli base +base-create`; never substitute `bitable`, `sheets`, or another `create` alias. Credentials, profiles, and token files are not available to you.\n")
+			}
 		}
 		// Scoped to process, not results — a completion confirmation IS the deliverable.
 		fmt.Fprintf(&b, "Reply to %s with the final outcome only. Do NOT narrate planned or in-progress steps (\"我先读取…\"); completed actions are part of the outcome.\n", platform)

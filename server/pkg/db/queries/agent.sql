@@ -842,6 +842,15 @@ SET session_id = COALESCE(sqlc.narg('session_id'), session_id),
     work_dir  = COALESCE(sqlc.narg('work_dir'), work_dir)
 WHERE id = $1 AND status IN ('dispatched', 'running');
 
+-- name: UpdateAgentTaskSkillBundleFingerprint :exec
+-- Records the exact effective Skill bundle used to decide whether a
+-- Feishu-backed chat may resume its provider session. The value is set during
+-- claim after the channel binding and current Agent skills have both been
+-- revalidated. Non-Feishu tasks leave it NULL.
+UPDATE agent_task_queue
+SET skill_bundle_fingerprint = $2
+WHERE id = $1 AND status IN ('dispatched', 'waiting_local_directory', 'running');
+
 -- name: RecoverOrphanedTasksForRuntime :many
 -- Called by the daemon at startup. Atomically fails any dispatched/running/
 -- waiting_local_directory task that the prior incarnation of this runtime

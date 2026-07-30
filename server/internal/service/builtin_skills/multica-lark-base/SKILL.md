@@ -7,10 +7,11 @@ allowed-tools: Bash(lark-cli *)
 
 # Feishu Base from a Multica Agent task
 
-Use the task-provided `lark-cli` command. It is a credential-free compatibility
-shim: Multica binds the current Feishu sender and Agent installation to a
-server-private profile. App Secret, access tokens, refresh tokens, profiles, and
-token files are never available in this workspace.
+This is Multica's isolated `lark-cli`, not the server's unrestricted bare
+binary. Use only the task-provided command. It is a credential-free
+compatibility shim: Multica binds the current Feishu sender and Agent
+installation to a server-private profile. App Secret, access tokens, refresh
+tokens, profiles, and token files are never available in this workspace.
 
 Authorization is isolated by Feishu Bot installation and the current Feishu
 sender. Check it in the current task before Base operations; never infer
@@ -44,13 +45,15 @@ lark-cli skills read lark-base references/lark-base-cell-value.md
 
 ## Create a Base
 
-Prefer creating the initial table and fields in one request:
+The only Base creation entry point is `base +base-create`. Prefer creating the
+initial table and fields in one request:
 
 ```bash
+lark-cli skills read lark-base
 lark-cli base +base-create \
-  --name "客户跟进" \
-  --table-name "线索" \
-  --fields '[{"name":"客户","type":"text"},{"name":"状态","type":"select","multiple":false,"options":[{"name":"待联系"},{"name":"跟进中"},{"name":"已完成"}]}]'
+  --name "测试多维表格" \
+  --table-name "数据" \
+  --fields '[{"name":"名称","type":"text"}]'
 ```
 
 Report the returned Base URL/token and table ID. Additional additive operations
@@ -112,6 +115,17 @@ Attachments, forms, dashboards, workflows, role/advanced-permission changes,
 copy/move operations, raw API, profile/config access, `--yes`, `--as bot`,
 local files, and `@file` JSON are blocked.
 
-If the broker rejects a command, do not work around it with curl, another
-lark-cli binary, token files, environment inspection, or raw OpenAPI calls.
-Explain the unsupported operation and request a reviewed capability extension.
+Never try any of these guessed aliases:
+
+- `base +create`
+- `base create`
+- `base app create`
+- `bitable +create`
+- `sheets +create`
+
+Do not use `--help`, `strings`, environment-variable scanning, raw APIs, or
+another binary to discover or bypass the broker. If the broker rejects a
+command, first re-read this Skill and check the exact command spelling. A
+rejected guessed alias does not prove that Base is disabled. Only after the
+documented command is rejected should you explain the unsupported operation and
+request a reviewed capability extension.

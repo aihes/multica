@@ -152,7 +152,11 @@ func TestLarkDocumentsSkillUsesCredentialBrokerOnly(t *testing.T) {
 		"lark-cli auth login --device-code <device-code>",
 		"lark-cli auth status --verify",
 		"lark-cli docs +create",
+		"lark-cli docs +fetch",
 		"--content -",
+		"body is\nnon-empty",
+		"Multica's isolated `lark-cli`",
+		"rejected guessed alias does not prove",
 		"App Secret",
 		"never available in this workspace",
 		"isolated by Feishu Bot installation and the current Feishu",
@@ -193,6 +197,9 @@ func TestLarkBaseSkillUsesAdditiveCredentialBrokerOnly(t *testing.T) {
 		"lark-cli base +field-create",
 		"lark-cli base +record-upsert",
 		"lark-cli base +record-list",
+		"The only Base creation entry point is `base +base-create`",
+		"Multica's isolated `lark-cli`",
+		"rejected guessed alias does not prove",
 		"App Secret",
 		"never available in this workspace",
 		"current Feishu",
@@ -211,6 +218,17 @@ func TestLarkBaseSkillUsesAdditiveCredentialBrokerOnly(t *testing.T) {
 	} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("lark Base skill teaches a credential-exposing path %q", forbidden)
+		}
+	}
+	for _, forbiddenAlias := range []string{
+		"`base +create`",
+		"`base create`",
+		"`base app create`",
+		"`bitable +create`",
+		"`sheets +create`",
+	} {
+		if !strings.Contains(body, forbiddenAlias) {
+			t.Errorf("lark Base skill must explicitly forbid guessed alias %q", forbiddenAlias)
 		}
 	}
 }

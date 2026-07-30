@@ -239,6 +239,106 @@ func (f cancelFinalizeFixture) assistantMessages(t *testing.T, ctx context.Conte
 	return contents
 }
 
+func TestCompleteTaskPromotesFeishuSkillFingerprintWithSession(t *testing.T) {
+	ctx := context.Background()
+	pool := newCancelFinalizePool(t)
+	fixture := createCancelFinalizeFixture(t, ctx, pool, "running", true)
+	const (
+		oldFingerprint = "old-skill-fingerprint"
+		newFingerprint = "new-skill-fingerprint"
+	)
+	if _, err := pool.Exec(ctx, `
+		UPDATE chat_session
+		SET skill_bundle_fingerprint = $2
+		WHERE id = $1
+	`, fixture.chatSessionID, oldFingerprint); err != nil {
+		t.Fatalf("seed chat fingerprint: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE agent_task_queue
+		SET skill_bundle_fingerprint = $2
+		WHERE id = $1
+	`, fixture.taskID, newFingerprint); err != nil {
+		t.Fatalf("seed task fingerprint: %v", err)
+	}
+
+	svc := NewTaskService(db.New(pool), pool, nil, events.New())
+	if _, err := svc.CompleteTask(
+		ctx,
+		util.MustParseUUID(fixture.taskID),
+		[]byte(`{"output":"done"}`),
+		"provider-session-v2",
+		"/tmp/reused-workdir",
+		false,
+	); err != nil {
+		t.Fatalf("CompleteTask: %v", err)
+	}
+
+	var gotFingerprint, gotSession string
+	if err := pool.QueryRow(ctx, `
+		SELECT skill_bundle_fingerprint, session_id
+		FROM chat_session
+		WHERE id = $1
+	`, fixture.chatSessionID).Scan(&gotFingerprint, &gotSession); err != nil {
+		t.Fatalf("read promoted chat session: %v", err)
+	}
+	if gotFingerprint != newFingerprint {
+		t.Fatalf("chat fingerprint = %q, want %q", gotFingerprint, newFingerprint)
+	}
+	if gotSession != "provider-session-v2" {
+		t.Fatalf("chat session_id = %q, want provider-session-v2", gotSession)
+	}
+}
+
+func TestFailTaskDoesNotPromoteFeishuSkillFingerprint(t *testing.T) {
+	ctx := context.Background()
+	pool := newCancelFinalizePool(t)
+	fixture := createCancelFinalizeFixture(t, ctx, pool, "running", true)
+	const (
+		oldFingerprint = "old-skill-fingerprint"
+		newFingerprint = "new-skill-fingerprint"
+	)
+	if _, err := pool.Exec(ctx, `
+		UPDATE chat_session
+		SET skill_bundle_fingerprint = $2
+		WHERE id = $1
+	`, fixture.chatSessionID, oldFingerprint); err != nil {
+		t.Fatalf("seed chat fingerprint: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE agent_task_queue
+		SET skill_bundle_fingerprint = $2
+		WHERE id = $1
+	`, fixture.taskID, newFingerprint); err != nil {
+		t.Fatalf("seed task fingerprint: %v", err)
+	}
+
+	svc := NewTaskService(db.New(pool), pool, nil, events.New())
+	if _, err := svc.FailTask(
+		ctx,
+		util.MustParseUUID(fixture.taskID),
+		"agent stopped",
+		"failed-provider-session",
+		"/tmp/reused-workdir",
+		"iteration_limit",
+		false,
+	); err != nil {
+		t.Fatalf("FailTask: %v", err)
+	}
+
+	var gotFingerprint string
+	if err := pool.QueryRow(ctx, `
+		SELECT skill_bundle_fingerprint
+		FROM chat_session
+		WHERE id = $1
+	`, fixture.chatSessionID).Scan(&gotFingerprint); err != nil {
+		t.Fatalf("read chat fingerprint: %v", err)
+	}
+	if gotFingerprint != oldFingerprint {
+		t.Fatalf("failed task advanced fingerprint to %q, want %q", gotFingerprint, oldFingerprint)
+	}
+}
+
 // eventRecorder captures chat:cancel_finalized events published on the bus.
 type eventRecorder struct {
 	mu     sync.Mutex
