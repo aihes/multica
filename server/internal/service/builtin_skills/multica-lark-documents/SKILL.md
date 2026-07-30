@@ -17,10 +17,18 @@ This capability exists only for a directly initiated Feishu conversation. Do
 not copy channel identity variables into commands and do not ask the user for an
 App Secret.
 
-Authorization is isolated by Agent installation and Multica user. After a
-successful device flow, the backend saves the private profile in persistent
-storage. Later Feishu tasks for the same Agent and sender reuse it
-automatically; another Agent or sender must authorize independently.
+Authorization is isolated by Feishu Bot installation and the current Feishu
+sender. The backend selects a server-private authorization directory using the
+installation and a one-way digest of the sender's installation-scoped open_id.
+Later Feishu tasks for the same Bot and sender reuse it automatically; another
+Bot or sender always gets a different authorization directory and must
+authorize independently. Even two people speaking to the same Agent in the
+same group never share authorization.
+
+Never infer authorization from chat history or from another person's successful
+operation. Before saying "already authorized", execute the check in the current
+task. Multica verifies that `whoami` resolves to the same Feishu open_id that
+sent this message; a mismatch is revoked instead of reused.
 
 ## Authorization
 
@@ -30,24 +38,33 @@ Check current authorization:
 lark-cli auth status --verify
 ```
 
+Treat a successful command result as evidence only for the current sender. Do
+not treat the Bot, Agent, group chat, workspace, or Agent owner as globally
+authorized.
+
 If user authorization is missing, start a non-blocking device flow:
 
 ```bash
 lark-cli auth login --domain all --no-wait
 ```
 
-Return the verification URL to the user and stop the current attempt. This is a
-Feishu/Lark OAuth link and does not require a separate KnowFlow login. After the
-user says authorization is complete, finish with the device code from the first
-response:
+Return the verification URL to the current sender and stop the current attempt.
+This is a Feishu/Lark OAuth link and does not require a separate KnowFlow login.
+The URL and device code belong only to this sender's task-scoped authorization
+directory: never forward or reuse another user's URL or device code. After this
+same user says authorization is complete, finish with the device code from the
+first response:
 
 ```bash
 lark-cli auth login --device-code <device-code>
 ```
 
-Then re-run `auth status --verify` before operating on documents. Authorization
-is per Multica user and per Feishu Bot installation; never reuse another
-sender's device code.
+Then re-run `auth status --verify` before operating on documents. If a different
+Feishu account completed the OAuth page, verification fails and Multica clears
+that mismatched state so the intended sender can start again.
+
+For the full identity and state rules, read
+`references/per-user-authorization.md`.
 
 ## Read the version-matched instructions
 

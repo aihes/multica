@@ -3,6 +3,7 @@ package lark
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -202,8 +203,23 @@ func (b *CLIBroker) Execute(ctx context.Context, identity CLIBrokerIdentity, req
 	lock.Lock()
 	defer lock.Unlock()
 
+	if err := b.migrateLegacyIdentityState(identity, stateDir); err != nil {
+		return CLIBrokerResult{}, err
+	}
 	if err := b.ensureProfile(ctx, stateDir, identity); err != nil {
 		return CLIBrokerResult{}, err
+	}
+
+	// A non-blocking login may be requested after a prior conversation claimed
+	// that this sender was already authorized. Verify any existing state against
+	// the current Feishu open_id first. Missing authorization is expected and
+	// falls through to device flow; mismatched authorization is revoked by
+	// verifyAuthorizedUser before a fresh flow starts.
+	if commandStartsAuthorization(args) {
+		if err := b.verifyAuthorizedUser(ctx, stateDir, identity); err != nil &&
+			!errors.Is(err, ErrCLIBrokerUserAuthorization) {
+			return CLIBrokerResult{}, err
+		}
 	}
 
 	if commandRequiresAuthorizedUser(args) {
@@ -316,7 +332,25 @@ func commandCompletesAuthorization(args []string) bool {
 		flagValue(args, "--device-code") != ""
 }
 
+func commandStartsAuthorization(args []string) bool {
+	return len(args) > 2 &&
+		args[0] == "auth" &&
+		args[1] == "login" &&
+		hasFlag(args, "--no-wait")
+}
+
 func (b *CLIBroker) identityStateDir(identity CLIBrokerIdentity) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(identity.ChannelUserID)))
+	return filepath.Join(
+		b.stateRoot,
+		"installations",
+		uuidString(identity.InstallationID),
+		"feishu-users",
+		fmt.Sprintf("%x", sum[:]),
+	)
+}
+
+func (b *CLIBroker) legacyIdentityStateDir(identity CLIBrokerIdentity) string {
 	return filepath.Join(
 		b.stateRoot,
 		"installations",
@@ -324,6 +358,40 @@ func (b *CLIBroker) identityStateDir(identity CLIBrokerIdentity) string {
 		"users",
 		uuidString(identity.MulticaUserID),
 	)
+}
+
+// migrateLegacyIdentityState preserves profiles created before authorization
+// became keyed directly by the installation-scoped Feishu open_id. The move is
+// atomic because both paths live under the same persistent state root. The
+// first subsequent whoami check still verifies the stored OAuth identity and
+// revokes it if the historical Multica binding pointed at a different sender.
+func (b *CLIBroker) migrateLegacyIdentityState(identity CLIBrokerIdentity, stateDir string) error {
+	if _, err := os.Stat(stateDir); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("lark-cli broker: inspect identity state: %w", err)
+	}
+
+	legacyDir := b.legacyIdentityStateDir(identity)
+	if _, err := os.Stat(legacyDir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("lark-cli broker: inspect legacy identity state: %w", err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(stateDir), 0o700); err != nil {
+		return fmt.Errorf("lark-cli broker: create identity state parent: %w", err)
+	}
+	if err := os.Chmod(filepath.Dir(stateDir), 0o700); err != nil {
+		return fmt.Errorf("lark-cli broker: secure identity state parent: %w", err)
+	}
+	if err := os.Rename(legacyDir, stateDir); err != nil {
+		return fmt.Errorf("lark-cli broker: migrate legacy identity state: %w", err)
+	}
+	if err := os.Chmod(stateDir, 0o700); err != nil {
+		return fmt.Errorf("lark-cli broker: secure migrated identity state: %w", err)
+	}
+	return nil
 }
 
 func (b *CLIBroker) identityLock(key string) *sync.Mutex {

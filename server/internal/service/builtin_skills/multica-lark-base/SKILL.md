@@ -12,16 +12,18 @@ shim: Multica binds the current Feishu sender and Agent installation to a
 server-private profile. App Secret, access tokens, refresh tokens, profiles, and
 token files are never available in this workspace.
 
-Authorization is isolated by Agent installation and Multica user. Check it
-before Base operations:
+Authorization is isolated by Feishu Bot installation and the current Feishu
+sender. Check it in the current task before Base operations; never infer
+"already authorized" from chat history or another sender's successful command:
 
 ```bash
 lark-cli auth status --verify
 ```
 
 If authorization is missing, follow the authorization flow in
-`multica-lark-documents`. Do not ask for credentials and do not use another
-sender's device code.
+`multica-lark-documents` and its
+`references/per-user-authorization.md`. Do not ask for credentials and do not
+use another sender's URL, device code, profile, or token file.
 
 ## Read the version-matched instructions
 

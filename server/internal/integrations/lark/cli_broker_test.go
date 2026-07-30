@@ -2,6 +2,7 @@ package lark
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -441,7 +442,7 @@ func TestValidateCLIBrokerCommandAllowsDeviceAuthAndSafeDocs(t *testing.T) {
 	}
 }
 
-func TestCLIBrokerSeparatesUserState(t *testing.T) {
+func TestCLIBrokerSeparatesFeishuUserAndInstallationState(t *testing.T) {
 	broker, err := NewCLIBroker(CLIBrokerConfig{
 		BinaryPath: os.Args[0],
 		StateRoot:  t.TempDir(),
@@ -453,16 +454,135 @@ func TestCLIBrokerSeparatesUserState(t *testing.T) {
 	a := CLIBrokerIdentity{
 		InstallationID: brokerUUID("11111111-1111-4111-8111-111111111111"),
 		MulticaUserID:  brokerUUID("22222222-2222-4222-8222-222222222222"),
+		ChannelUserID:  "ou_sender_a",
 	}
 	b := a
-	b.MulticaUserID = brokerUUID("33333333-3333-4333-8333-333333333333")
+	b.ChannelUserID = "ou_sender_b"
 	if broker.identityStateDir(a) == broker.identityStateDir(b) {
-		t.Fatal("different Multica users share one lark-cli state directory")
+		t.Fatal("different Feishu users share one lark-cli state directory")
 	}
 
 	c := a
 	c.InstallationID = brokerUUID("44444444-4444-4444-8444-444444444444")
 	if broker.identityStateDir(a) == broker.identityStateDir(c) {
 		t.Fatal("different Agent installations share one lark-cli state directory")
+	}
+
+	d := a
+	d.MulticaUserID = brokerUUID("33333333-3333-4333-8333-333333333333")
+	if broker.identityStateDir(a) != broker.identityStateDir(d) {
+		t.Fatal("the same installation-scoped Feishu user did not retain its lark-cli state after a Multica rebind")
+	}
+}
+
+func TestCLIBrokerUsesSeparatePrivateConfigRootsForFeishuUsers(t *testing.T) {
+	runner := &recordingBrokerRunner{
+		result: func(args []string) (string, string, int, error) {
+			if len(args) > 0 && args[0] == "whoami" {
+				return `{"profile":"multica","appId":"cli_test","identity":"user","available":false,"tokenStatus":"missing"}`, "", 0, nil
+			}
+			return `{"ok":true}`, "", 0, nil
+		},
+	}
+	broker, err := NewCLIBroker(CLIBrokerConfig{
+		BinaryPath: os.Args[0],
+		StateRoot:  t.TempDir(),
+		Runner:     runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := CLIBrokerIdentity{
+		InstallationID: brokerUUID("11111111-1111-4111-8111-111111111111"),
+		MulticaUserID:  brokerUUID("22222222-2222-4222-8222-222222222222"),
+		AppID:          "cli_test",
+		AppSecret:      "server-secret",
+		Region:         "feishu",
+	}
+	first := base
+	first.ChannelUserID = "ou_sender_a"
+	second := base
+	second.ChannelUserID = "ou_sender_b"
+
+	for _, identity := range []CLIBrokerIdentity{first, second} {
+		if _, err := broker.Execute(context.Background(), identity, CLIBrokerRequest{
+			Args: []string{"auth", "login", "--domain", "all", "--no-wait"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	firstDir := broker.identityStateDir(first)
+	secondDir := broker.identityStateDir(second)
+	if firstDir == secondDir {
+		t.Fatal("different Feishu senders received the same private state directory")
+	}
+	for _, dir := range []string{firstDir, secondDir} {
+		if _, err := os.Stat(filepath.Join(dir, ".multica-profile.json")); err != nil {
+			t.Fatalf("private profile was not initialized under %q: %v", dir, err)
+		}
+	}
+
+	seenHomes := make(map[string]bool)
+	for _, call := range runner.calls {
+		for _, item := range call.env {
+			if strings.HasPrefix(item, "HOME=") {
+				seenHomes[strings.TrimPrefix(item, "HOME=")] = true
+			}
+		}
+	}
+	if !seenHomes[firstDir] || !seenHomes[secondDir] || len(seenHomes) != 2 {
+		t.Fatalf("lark-cli HOME roots = %#v, want exactly two sender-private roots", seenHomes)
+	}
+}
+
+func TestCLIBrokerMigratesLegacyMulticaUserState(t *testing.T) {
+	root := t.TempDir()
+	broker, err := NewCLIBroker(CLIBrokerConfig{
+		BinaryPath: os.Args[0],
+		StateRoot:  root,
+		Runner: &recordingBrokerRunner{
+			result: func(args []string) (string, string, int, error) {
+				if len(args) > 0 && args[0] == "whoami" {
+					return `{"profile":"multica","appId":"cli_test","identity":"user","available":true,"onBehalfOf":{"openId":"ou_sender"}}`, "", 0, nil
+				}
+				return `{"ok":true}`, "", 0, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := CLIBrokerIdentity{
+		InstallationID: brokerUUID("11111111-1111-4111-8111-111111111111"),
+		MulticaUserID:  brokerUUID("22222222-2222-4222-8222-222222222222"),
+		ChannelUserID:  "ou_sender",
+		AppID:          "cli_test",
+		AppSecret:      "server-secret",
+		Region:         "feishu",
+	}
+	legacyDir := broker.legacyIdentityStateDir(identity)
+	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker, _ := json.Marshal(cliProfileMarker{Version: 1, AppID: identity.AppID, Brand: "feishu"})
+	if err := os.WriteFile(filepath.Join(legacyDir, ".multica-profile.json"), marker, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "existing-token-state"), []byte("opaque"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := broker.Execute(context.Background(), identity, CLIBrokerRequest{
+		Args: []string{"auth", "status", "--verify"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := broker.identityStateDir(identity)
+	if _, err := os.Stat(filepath.Join(stateDir, "existing-token-state")); err != nil {
+		t.Fatalf("legacy authorization state was not moved to the Feishu-user directory: %v", err)
+	}
+	if _, err := os.Stat(legacyDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("legacy state still exists after migration: %v", err)
 	}
 }

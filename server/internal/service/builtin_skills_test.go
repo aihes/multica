@@ -150,11 +150,14 @@ func TestLarkDocumentsSkillUsesCredentialBrokerOnly(t *testing.T) {
 	for _, required := range []string{
 		"lark-cli auth login --domain all --no-wait",
 		"lark-cli auth login --device-code <device-code>",
+		"lark-cli auth status --verify",
 		"lark-cli docs +create",
 		"--content -",
 		"App Secret",
 		"never available in this workspace",
-		"isolated by Agent installation and Multica user",
+		"isolated by Feishu Bot installation and the current Feishu",
+		"Never infer authorization from chat history",
+		"references/per-user-authorization.md",
 	} {
 		if !strings.Contains(body, required) {
 			t.Errorf("lark documents skill missing %q", required)
@@ -168,6 +171,9 @@ func TestLarkDocumentsSkillUsesCredentialBrokerOnly(t *testing.T) {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("lark documents skill teaches a credential-exposing path %q", forbidden)
 		}
+	}
+	if !skillHasFile(skill, "references/per-user-authorization.md") {
+		t.Error("lark documents skill missing references/per-user-authorization.md")
 	}
 }
 
@@ -189,6 +195,8 @@ func TestLarkBaseSkillUsesAdditiveCredentialBrokerOnly(t *testing.T) {
 		"lark-cli base +record-list",
 		"App Secret",
 		"never available in this workspace",
+		"current Feishu",
+		"never infer",
 		"This capability is deliberately additive and read-oriented",
 	} {
 		if !strings.Contains(body, required) {
