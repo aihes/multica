@@ -59,6 +59,13 @@ type GetUserBindingByOpenIDParams struct {
 	ChannelUserID  string
 }
 
+type PromoteChannelGuestBindingParams struct {
+	WorkspaceID    pgtype.UUID
+	MulticaUserID  pgtype.UUID
+	InstallationID pgtype.UUID
+	ChannelUserID  string
+}
+
 // CreateUserBindingParams binds a workspace member to a channel-native user id.
 type CreateUserBindingParams struct {
 	WorkspaceID    pgtype.UUID
@@ -66,6 +73,7 @@ type CreateUserBindingParams struct {
 	InstallationID pgtype.UUID
 	ChannelUserID  string
 	UnionID        pgtype.Text
+	IdentityKind   string
 }
 
 // GetChatSessionBindingParams looks up a chat binding by its channel chat id.

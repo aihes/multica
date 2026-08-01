@@ -130,11 +130,10 @@ func (s *BindingTokenService) Mint(ctx context.Context, workspaceID, installatio
 //     oracle for replay races.
 //
 //   - ErrBindingAlreadyAssigned: a binding already exists for this
-//     (installation, open_id), pointing at a DIFFERENT Multica user.
-//     The token is NOT consumed in this case — we roll back so the
-//     correct holder of the existing binding is not disrupted and
-//     ops can still revoke the surplus token explicitly. Account
-//     transfer must go through an explicit unbind, not a redemption.
+//     (installation, open_id), pointing at a DIFFERENT ordinary Multica
+//     user. A channel_guest binding is the sole exception: after the
+//     redeemer passes the workspace-membership gate it is promoted in this
+//     transaction. The token is NOT consumed for an ordinary-user conflict.
 //
 //   - ErrBindingNotWorkspaceMember: the redeemer is not a member of
 //     the token's workspace, which trips the composite FK to
@@ -187,9 +186,21 @@ func (s *BindingTokenService) RedeemAndBind(ctx context.Context, raw string, mul
 		// the ON CONFLICT DO UPDATE rejected the rebind. See the
 		// comment on CreateChannelUserBinding in queries/channel.sql.
 		if errors.Is(err, pgx.ErrNoRows) {
-			return RedeemedBindingToken{}, ErrBindingAlreadyAssigned
+			_, err = qtx.PromoteLarkChannelGuestBinding(ctx, PromoteChannelGuestBindingParams{
+				WorkspaceID:    row.WorkspaceID,
+				MulticaUserID:  multicaUserID,
+				InstallationID: row.InstallationID,
+				ChannelUserID:  row.ChannelUserID,
+			})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return RedeemedBindingToken{}, ErrBindingAlreadyAssigned
+			}
+			if err != nil {
+				return RedeemedBindingToken{}, fmt.Errorf("promote channel guest binding: %w", err)
+			}
+		} else {
+			return RedeemedBindingToken{}, fmt.Errorf("create binding: %w", err)
 		}
-		return RedeemedBindingToken{}, fmt.Errorf("create binding: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -229,8 +240,10 @@ func (s *BindingTokenService) RedeemAndBind(ctx context.Context, raw string, mul
 // (installation_id, lark_open_id) when multica_user_id matches (the
 // ON CONFLICT DO UPDATE gating spelled out on the SQL), so a
 // re-install by the same user is a no-op metadata refresh. A
-// re-install by a DIFFERENT user surfaces as ErrBindingAlreadyAssigned
-// — the registration caller treats that as a hard error and the
+// re-install by a DIFFERENT ordinary user surfaces as
+// ErrBindingAlreadyAssigned. A matching channel_guest is promoted after the
+// installer passes the membership gate. The registration caller treats every
+// other conflict as a hard error and the
 // frontend surfaces it as "this Lark account is bound elsewhere",
 // preventing one workspace admin from silently rebinding another's
 // PersonalAgent install.
@@ -257,7 +270,19 @@ func (s *BindingTokenService) BindInstallerTx(ctx context.Context, qtx *ChannelS
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrBindingAlreadyAssigned
+			_, err = q.PromoteLarkChannelGuestBinding(ctx, PromoteChannelGuestBindingParams{
+				WorkspaceID:    p.WorkspaceID,
+				MulticaUserID:  p.MulticaUserID,
+				InstallationID: p.InstallationID,
+				ChannelUserID:  string(p.LarkOpenID),
+			})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrBindingAlreadyAssigned
+			}
+			if err != nil {
+				return fmt.Errorf("promote channel guest binding: %w", err)
+			}
+			return nil
 		}
 		return fmt.Errorf("bind installer: %w", err)
 	}
@@ -274,9 +299,10 @@ var ErrBindingTokenInvalid = errors.New("binding token invalid or expired")
 
 // ErrBindingAlreadyAssigned is returned by RedeemAndBind when a
 // lark_user_binding row already exists for the (installation,
-// open_id) pair and points at a different Multica user. Account
-// transfer must go through an explicit unbind flow; a binding token
-// cannot be used to grab an already-bound open_id from another user.
+// open_id) pair and points at a different ordinary Multica user. Account
+// transfer must go through an explicit unbind flow; a binding token cannot be
+// used to grab an already-bound open_id from another user. A channel_guest is
+// an anonymous precursor, not another account, and may be promoted.
 var ErrBindingAlreadyAssigned = errors.New("lark open_id is already bound to a different user")
 
 // ErrBindingNotWorkspaceMember is returned by RedeemAndBind and

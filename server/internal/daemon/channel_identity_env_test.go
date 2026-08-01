@@ -27,6 +27,7 @@ func TestChannelIdentityEnvironment(t *testing.T) {
 			channelTypeEnv:           execenv.ChannelTypeFeishu,
 			channelInstallationIDEnv: "11111111-1111-1111-1111-111111111111",
 			channelUserIDEnv:         "ou_sender",
+			channelIdentityKindEnv:   "member",
 			larkOpenIDEnv:            "ou_sender",
 		}
 		if len(got) != len(want) {
@@ -48,6 +49,26 @@ func TestChannelIdentityEnvironment(t *testing.T) {
 			if _, ok := got[forbidden]; ok {
 				t.Errorf("credential-bearing %s must not be injected into Agent env", forbidden)
 			}
+		}
+	})
+
+	t.Run("Feishu channel guest keeps the sender OpenID", func(t *testing.T) {
+		task := Task{
+			ChatSessionID:   "chat-guest",
+			ChatChannelType: execenv.ChannelTypeFeishu,
+			ChannelIdentity: &ChannelIdentityData{
+				ChannelType:    execenv.ChannelTypeFeishu,
+				InstallationID: "33333333-3333-3333-3333-333333333333",
+				ChannelUserID:  "ou_guest",
+				IdentityKind:   "channel_guest",
+			},
+		}
+		got, reason := channelIdentityEnvironment(task)
+		if reason != "" {
+			t.Fatalf("channelIdentityEnvironment reason = %q", reason)
+		}
+		if got[channelIdentityKindEnv] != "channel_guest" || got[larkOpenIDEnv] != "ou_guest" {
+			t.Fatalf("environment = %#v", got)
 		}
 	})
 
@@ -124,6 +145,20 @@ func TestChannelIdentityEnvironmentRejectsPartialOrInconsistentPayload(t *testin
 			reason: "channel_type_mismatch",
 		},
 		{
+			name: "invalid identity kind",
+			task: Task{
+				ChatSessionID:   "chat",
+				ChatChannelType: execenv.ChannelTypeFeishu,
+				ChannelIdentity: &ChannelIdentityData{
+					ChannelType:    execenv.ChannelTypeFeishu,
+					InstallationID: "installation",
+					ChannelUserID:  "ou_sender",
+					IdentityKind:   "workspace_owner",
+				},
+			},
+			reason: "identity_kind_invalid",
+		},
+		{
 			name: "control character",
 			task: Task{
 				ChatSessionID:   "chat",
@@ -167,12 +202,14 @@ func TestChannelIdentityEnvironmentCannotBeOverriddenByCustomEnv(t *testing.T) {
 		channelTypeEnv:           "slack",
 		channelInstallationIDEnv: "forged-installation",
 		channelUserIDEnv:         "U_FORGED",
+		channelIdentityKindEnv:   "workspace_owner",
 		larkOpenIDEnv:            "ou_forged",
 	}, "", logger)
 
 	if agentEnv[channelTypeEnv] != execenv.ChannelTypeFeishu ||
 		agentEnv[channelInstallationIDEnv] != "installation" ||
 		agentEnv[channelUserIDEnv] != "ou_attested" ||
+		agentEnv[channelIdentityKindEnv] != "member" ||
 		agentEnv[larkOpenIDEnv] != "ou_attested" {
 		t.Fatalf("custom env overrode attested identity: %#v", agentEnv)
 	}
@@ -183,6 +220,7 @@ func TestChannelIdentityEnvironmentIsVisibleToCodexShellPolicy(t *testing.T) {
 		channelTypeEnv:           execenv.ChannelTypeFeishu,
 		channelInstallationIDEnv: "installation",
 		channelUserIDEnv:         "ou_sender",
+		channelIdentityKindEnv:   "member",
 		larkOpenIDEnv:            "ou_sender",
 	}
 	allowed := execenv.CodexShellEnvAllowlist(nil, explicit, nil)

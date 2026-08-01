@@ -234,6 +234,31 @@ This flag does not bypass sign-in verification or grant owner access. Turning
 it off removes the UI entry and makes the API return 404; existing memberships
 remain intact.
 
+### Feishu channel guests
+
+`lark_channel_guests` is a default-off backend release flag for self-hosted
+installations that expose an Agent directly through a Feishu Bot:
+
+```bash
+FF_LARK_CHANNEL_GUESTS=true
+```
+
+When enabled, a sender from a verified event on an active Feishu installation
+can use that installation's Agent without registering a Multica account or
+joining its workspace. First contact atomically creates an opaque shadow user
+and an installation-scoped OpenID binding. The shadow user has no `member` row,
+cannot sign in, and receives no workspace administration rights. Agent tasks,
+Skills, knowledge bases, files, and per-sender Lark OAuth continue through the
+normal task-scoped paths.
+
+OpenID remains server-attested metadata, not a credential selector. Disabling
+the flag immediately restores the member requirement; existing guest rows stay
+stored so re-enabling the flag preserves conversation and OAuth identity.
+If the same sender later signs in and joins the workspace, the normal binding
+flow may promote that guest binding to the verified member account. It cannot
+transfer an ordinary member binding, and the OpenID-keyed OAuth state remains
+isolated and reusable across the promotion.
+
 ### Security note: never rely on the frontend alone
 
 A frontend feature flag controls what the user *sees*. It does NOT enforce access. Any API route exposing the same capability MUST evaluate the matching backend flag independently. The two flags can share a key but they live in two `Service` instances and the backend value is the source of truth.

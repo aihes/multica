@@ -67,6 +67,7 @@ type UserBinding struct {
 	InstallationID pgtype.UUID
 	ChannelUserID  string
 	UnionID        pgtype.Text
+	IdentityKind   string
 	BoundAt        pgtype.Timestamptz
 }
 
@@ -136,7 +137,8 @@ type feishuInstallConfig struct {
 
 // feishuBindingConfig is the JSON shape of channel_user_binding.config.
 type feishuBindingConfig struct {
-	UnionID string `json:"union_id,omitempty"`
+	UnionID      string `json:"union_id,omitempty"`
+	IdentityKind string `json:"identity_kind,omitempty"`
 }
 
 // installationFromRow decodes a channel_installation row (flat columns + JSONB
@@ -203,6 +205,7 @@ func userBindingFromRow(row db.ChannelUserBinding) (UserBinding, error) {
 		InstallationID: row.InstallationID,
 		ChannelUserID:  row.ChannelUserID,
 		UnionID:        textOrNull(cfg.UnionID),
+		IdentityKind:   cfg.IdentityKind,
 		BoundAt:        row.BoundAt,
 	}, nil
 }
@@ -212,7 +215,7 @@ func userBindingFromRow(row db.ChannelUserBinding) (UserBinding, error) {
 // upsert's `config || jsonb_strip_nulls(EXCLUDED.config)` merge never clobbers
 // a previously-captured union_id with this write.
 func encodeBindingConfig(b UserBinding) ([]byte, error) {
-	return json.Marshal(feishuBindingConfig{UnionID: b.UnionID.String})
+	return json.Marshal(feishuBindingConfig{UnionID: b.UnionID.String, IdentityKind: b.IdentityKind})
 }
 
 // chatSessionBindingFromRow copies a channel_chat_session_binding row into the

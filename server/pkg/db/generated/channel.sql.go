@@ -445,7 +445,6 @@ func (q *Queries) CreateChannelOutboundCardMessage(ctx context.Context, arg Crea
 }
 
 const createChannelUserBinding = `-- name: CreateChannelUserBinding :one
-
 INSERT INTO channel_user_binding (
     workspace_id, multica_user_id, installation_id,
     channel_type, channel_user_id, config
@@ -472,9 +471,6 @@ type CreateChannelUserBindingParams struct {
 	Config         []byte      `json:"config"`
 }
 
-// =====================
-// channel_user_binding
-// =====================
 // Records that a platform user id (per-installation; Feishu open_id) maps
 // to a Multica user. The old composite member-FK is gone, so this no
 // longer fails when the redeemer is not a workspace member — the caller
@@ -1248,6 +1244,28 @@ func (q *Queries) ListChannelUserBindingsForClaim(ctx context.Context, arg ListC
 	return items, nil
 }
 
+const lockChannelInstallationForGuestIdentity = `-- name: LockChannelInstallationForGuestIdentity :one
+
+SELECT id FROM channel_installation
+WHERE id = $1 AND status = 'active'
+FOR UPDATE
+`
+
+// =====================
+// channel_user_binding
+// =====================
+// Serializes first-contact guest provisioning for one installation. The
+// status predicate makes an installation revoked between routing and identity
+// creation fail closed. Holding the installation row is intentionally broader
+// than one sender, but first-contact creation is rare and the critical section
+// contains only local database writes.
+func (q *Queries) LockChannelInstallationForGuestIdentity(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockChannelInstallationForGuestIdentity, id)
+	var id_2 pgtype.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const markChannelInboundDedupProcessed = `-- name: MarkChannelInboundDedupProcessed :execrows
 UPDATE channel_inbound_message_dedup
 SET processed_at = now()
@@ -1290,6 +1308,51 @@ WHERE installation_id = $1
 func (q *Queries) NullChannelInboundAuditInstallationID(ctx context.Context, installationID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, nullChannelInboundAuditInstallationID, installationID)
 	return err
+}
+
+const promoteChannelGuestBinding = `-- name: PromoteChannelGuestBinding :one
+UPDATE channel_user_binding
+SET multica_user_id = $1,
+    config = config - 'identity_kind',
+    bound_at = now()
+WHERE workspace_id = $2
+  AND installation_id = $3
+  AND channel_user_id = $4
+  AND config ->> 'identity_kind' = 'channel_guest'
+RETURNING id, workspace_id, multica_user_id, installation_id, channel_type, channel_user_id, config, bound_at
+`
+
+type PromoteChannelGuestBindingParams struct {
+	MulticaUserID  pgtype.UUID `json:"multica_user_id"`
+	WorkspaceID    pgtype.UUID `json:"workspace_id"`
+	InstallationID pgtype.UUID `json:"installation_id"`
+	ChannelUserID  string      `json:"channel_user_id"`
+}
+
+// A verified workspace member may claim the anonymous identity that the same
+// installation + provider user id created on first contact. This is the only
+// supported cross-user reassignment: ordinary member bindings remain
+// non-transferable. Removing identity_kind makes the promoted row use the
+// legacy/member representation and preserves any union_id already captured.
+func (q *Queries) PromoteChannelGuestBinding(ctx context.Context, arg PromoteChannelGuestBindingParams) (ChannelUserBinding, error) {
+	row := q.db.QueryRow(ctx, promoteChannelGuestBinding,
+		arg.MulticaUserID,
+		arg.WorkspaceID,
+		arg.InstallationID,
+		arg.ChannelUserID,
+	)
+	var i ChannelUserBinding
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.MulticaUserID,
+		&i.InstallationID,
+		&i.ChannelType,
+		&i.ChannelUserID,
+		&i.Config,
+		&i.BoundAt,
+	)
+	return i, err
 }
 
 const purgeChannelInboundDedup = `-- name: PurgeChannelInboundDedup :exec

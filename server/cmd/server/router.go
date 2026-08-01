@@ -427,10 +427,15 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					Logger:      slog.Default(),
 				})
 				mediaResolver := lark.NewFeishuMediaResolver(larkClient, installSvc, store, engine.NewDBMediaIntentLedger(queries), slog.Default())
+				allowChannelGuests := featureflags.LarkChannelGuestsEnabled(context.Background(), opts.FeatureFlags)
 				channelRouter.Register(channel.TypeFeishu, lark.NewFeishuResolverSet(
 					cs, feishuSession, auditLogger, resolverReplier, typingIndicator, mediaResolver,
+					lark.FeishuResolverOptions{
+						AllowChannelGuests: allowChannelGuests,
+						GuestIdentity:      lark.NewChannelGuestIdentityService(queries, pool),
+					},
 				))
-				slog.Info("lark inbound pipeline wired", "connector", connectorLabel)
+				slog.Info("lark inbound pipeline wired", "connector", connectorLabel, "channel_guests", allowChannelGuests)
 
 				// One-shot union_id backfill for installations created
 				// before migration 112 added bot_union_id. Runs off the

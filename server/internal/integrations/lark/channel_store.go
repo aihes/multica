@@ -250,8 +250,21 @@ func (s *ChannelStore) GetLarkUserBindingByOpenID(ctx context.Context, arg GetUs
 	return userBindingFromRow(row)
 }
 
+func (s *ChannelStore) PromoteLarkChannelGuestBinding(ctx context.Context, arg PromoteChannelGuestBindingParams) (UserBinding, error) {
+	row, err := s.Queries.PromoteChannelGuestBinding(ctx, db.PromoteChannelGuestBindingParams{
+		WorkspaceID:    arg.WorkspaceID,
+		MulticaUserID:  arg.MulticaUserID,
+		InstallationID: arg.InstallationID,
+		ChannelUserID:  arg.ChannelUserID,
+	})
+	if err != nil {
+		return UserBinding{}, err
+	}
+	return userBindingFromRow(row)
+}
+
 func (s *ChannelStore) CreateLarkUserBinding(ctx context.Context, arg CreateUserBindingParams) (UserBinding, error) {
-	cfg, err := encodeBindingConfig(UserBinding{UnionID: arg.UnionID})
+	cfg, err := encodeBindingConfig(UserBinding{UnionID: arg.UnionID, IdentityKind: arg.IdentityKind})
 	if err != nil {
 		return UserBinding{}, err
 	}

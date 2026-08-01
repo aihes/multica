@@ -23,6 +23,12 @@ func TestBulkMemberProvisioningReleaseFlagDefaultsToOff(t *testing.T) {
 	}
 }
 
+func TestLarkChannelGuestsReleaseFlagDefaultsToOff(t *testing.T) {
+	if LarkChannelGuestsEnabled(context.Background(), nil) {
+		t.Fatal("Lark channel guests must default to off")
+	}
+}
+
 func TestAgentBuilderCompatDecisionStaysEnabled(t *testing.T) {
 	flags := EvaluateFrontendPublicFlags(context.Background(), nil)
 	if !flags[agentBuilderCompat] {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/integrations/lark"
 )
 
@@ -120,5 +121,54 @@ func TestPostAgentLarkCommandRejectsNonTaskCallerBeforeBroker(t *testing.T) {
 	}
 	if broker.called != 0 {
 		t.Fatal("broker ran for a non-task caller")
+	}
+}
+
+func TestPostAgentLarkCommandAllowsChannelGuestWithIsolatedOpenID(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	withFeatureFlag(t, testHandler, featureflags.LarkChannelGuests, true)
+	ctx := context.Background()
+	var userID string
+	if err := testPool.QueryRow(ctx, `
+		INSERT INTO "user" (name, email)
+		VALUES ('Feishu Broker Guest', 'feishu-guest-broker@users.invalid')
+		RETURNING id
+	`).Scan(&userID); err != nil {
+		t.Fatalf("seed broker guest: %v", err)
+	}
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM "user" WHERE id=$1`, userID) })
+	fixture := seedClaimChannelIdentityFixture(t, ctx, "feishu", userID, "ou_broker_guest")
+	if _, err := testPool.Exec(ctx, `
+		UPDATE channel_installation
+		SET config=jsonb_build_object('app_id', 'cli_broker_guest', 'region', 'feishu')
+		WHERE id=$1
+	`, fixture.InstallationID); err != nil {
+		t.Fatal(err)
+	}
+
+	broker := &recordingLarkTaskBroker{result: lark.CLIBrokerResult{OK: true, ExitCode: 0}}
+	oldBroker, oldCredentials := testHandler.LarkCLIBroker, testHandler.LarkCLICredentials
+	testHandler.LarkCLIBroker = broker
+	testHandler.LarkCLICredentials = fixedLarkCredentials{secret: "server-only-secret"}
+	t.Cleanup(func() {
+		testHandler.LarkCLIBroker = oldBroker
+		testHandler.LarkCLICredentials = oldCredentials
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/lark/command", strings.NewReader(`{"argv":["auth","status"]}`))
+	req.Header.Set("X-Actor-Source", "task_token")
+	req.Header.Set("X-Task-ID", fixture.TaskID)
+	req = withChatTestWorkspaceCtx(t, req)
+	w := httptest.NewRecorder()
+	testHandler.PostAgentLarkCommand(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	if broker.called != 1 || broker.identity.ChannelUserID != "ou_broker_guest" ||
+		uuidToString(broker.identity.MulticaUserID) != userID {
+		t.Fatalf("broker identity = %#v calls=%d", broker.identity, broker.called)
 	}
 }

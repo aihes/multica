@@ -20,6 +20,11 @@ const (
 	// of trusted seed users without sending invitation emails. It is disabled
 	// by default because it deliberately bypasses the invite acceptance step.
 	BulkMemberProvisioning = "settings_bulk_member_provisioning"
+	// LarkChannelGuests lets a verified Feishu sender use the Agent bound to an
+	// active installation without first creating a Multica workspace
+	// membership. The sender is materialized as an installation-scoped shadow
+	// user and remains outside workspace administration surfaces.
+	LarkChannelGuests = "lark_channel_guests"
 	// agentBuilderCompat is no longer a release flag. Keep publishing the key
 	// as enabled so installed desktop clients that still gate the AI creation
 	// entry on this config decision receive the permanently enabled behavior.
@@ -46,6 +51,10 @@ func ResourceLabelsEnabled(ctx context.Context, flags *featureflag.Service) bool
 
 func BulkMemberProvisioningEnabled(ctx context.Context, flags *featureflag.Service) bool {
 	return flags.IsEnabled(ctx, BulkMemberProvisioning, false)
+}
+
+func LarkChannelGuestsEnabled(ctx context.Context, flags *featureflag.Service) bool {
+	return flags.IsEnabled(ctx, LarkChannelGuests, false)
 }
 
 func EvaluateFrontendPublicFlags(ctx context.Context, flags *featureflag.Service) map[string]bool {

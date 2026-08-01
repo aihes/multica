@@ -170,6 +170,8 @@ func BuildTaskInitiatorBlock(initiatorType, initiatorName, initiatorEmail string
 	b.WriteString("## Task Initiator\n\n")
 	if initiatorType == "agent" {
 		fmt.Fprintf(&b, "This task was initiated by **%s**, another agent in this workspace.\n\n", safeInitiator)
+	} else if initiatorType == "channel_guest" {
+		fmt.Fprintf(&b, "This task was initiated by **%s**, an authenticated Feishu user of this Agent. They are not a Multica workspace member.\n\n", safeInitiator)
 	} else if email := sanitizeEmailForBrief(initiatorEmail); email != "" {
 		fmt.Fprintf(&b, "This task was initiated by **%s** (%s), a member of this workspace.\n\n", safeInitiator, email)
 	} else {

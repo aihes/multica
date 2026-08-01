@@ -334,6 +334,16 @@ WHERE id = $1
 -- channel_user_binding
 -- =====================
 
+-- name: LockChannelInstallationForGuestIdentity :one
+-- Serializes first-contact guest provisioning for one installation. The
+-- status predicate makes an installation revoked between routing and identity
+-- creation fail closed. Holding the installation row is intentionally broader
+-- than one sender, but first-contact creation is rare and the critical section
+-- contains only local database writes.
+SELECT id FROM channel_installation
+WHERE id = $1 AND status = 'active'
+FOR UPDATE;
+
 -- name: CreateChannelUserBinding :one
 -- Records that a platform user id (per-installation; Feishu open_id) maps
 -- to a Multica user. The old composite member-FK is gone, so this no
@@ -366,6 +376,22 @@ RETURNING *;
 -- re-checks membership after this lookup.
 SELECT * FROM channel_user_binding
 WHERE installation_id = $1 AND channel_user_id = $2;
+
+-- name: PromoteChannelGuestBinding :one
+-- A verified workspace member may claim the anonymous identity that the same
+-- installation + provider user id created on first contact. This is the only
+-- supported cross-user reassignment: ordinary member bindings remain
+-- non-transferable. Removing identity_kind makes the promoted row use the
+-- legacy/member representation and preserves any union_id already captured.
+UPDATE channel_user_binding
+SET multica_user_id = sqlc.arg('multica_user_id'),
+    config = config - 'identity_kind',
+    bound_at = now()
+WHERE workspace_id = sqlc.arg('workspace_id')
+  AND installation_id = sqlc.arg('installation_id')
+  AND channel_user_id = sqlc.arg('channel_user_id')
+  AND config ->> 'identity_kind' = 'channel_guest'
+RETURNING *;
 
 -- name: ListChannelUserBindingsForClaim :many
 -- Reverse lookup used only when building a daemon claim for a direct-human

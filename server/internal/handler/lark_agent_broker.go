@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/integrations/lark"
 	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -121,13 +122,6 @@ func (h *Handler) resolveLarkBrokerIdentity(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusForbidden, "the Feishu installation is no longer available to this task")
 		return lark.CLIBrokerIdentity{}, false
 	}
-	if _, err := h.Queries.GetMemberByUserAndWorkspace(r.Context(), db.GetMemberByUserAndWorkspaceParams{
-		UserID:      task.InitiatorUserID,
-		WorkspaceID: session.WorkspaceID,
-	}); err != nil {
-		writeError(w, http.StatusForbidden, "the Feishu user is no longer a workspace member")
-		return lark.CLIBrokerIdentity{}, false
-	}
 	bindings, err := h.Queries.ListChannelUserBindingsForClaim(r.Context(), db.ListChannelUserBindingsForClaimParams{
 		WorkspaceID:    session.WorkspaceID,
 		InstallationID: chatBinding.InstallationID,
@@ -137,6 +131,15 @@ func (h *Handler) resolveLarkBrokerIdentity(w http.ResponseWriter, r *http.Reque
 	if err != nil || len(bindings) != 1 || strings.TrimSpace(bindings[0].ChannelUserID) == "" {
 		writeError(w, http.StatusForbidden, "the Feishu user binding is missing or ambiguous")
 		return lark.CLIBrokerIdentity{}, false
+	}
+	if _, err := h.Queries.GetMemberByUserAndWorkspace(r.Context(), db.GetMemberByUserAndWorkspaceParams{
+		UserID:      task.InitiatorUserID,
+		WorkspaceID: session.WorkspaceID,
+	}); err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) || !featureflags.LarkChannelGuestsEnabled(r.Context(), h.FeatureFlags) {
+			writeError(w, http.StatusForbidden, "the Feishu user is not authorized for this Agent")
+			return lark.CLIBrokerIdentity{}, false
+		}
 	}
 
 	appSecret, err := h.LarkCLICredentials.DecryptAppSecret(installation)

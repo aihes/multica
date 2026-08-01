@@ -61,6 +61,7 @@ type ChannelIdentityData struct {
 	ChannelType    string `json:"channel_type"`
 	InstallationID string `json:"installation_id"`
 	ChannelUserID  string `json:"channel_user_id"`
+	IdentityKind   string `json:"identity_kind,omitempty"`
 }
 
 // Task represents a claimed task from the server.
@@ -139,7 +140,7 @@ type Task struct {
 	// workspace-visible agent can attribute the request per person. The
 	// agent's effective credentials stay owner-scoped — this is an attested
 	// identity, not a credential. See MUL-2645.
-	InitiatorType  string `json:"initiator_type,omitempty"`
+	InitiatorType  string `json:"initiator_type,omitempty"` // "member", "channel_guest", or "agent"
 	InitiatorID    string `json:"initiator_id,omitempty"`
 	InitiatorName  string `json:"initiator_name,omitempty"`
 	InitiatorEmail string `json:"initiator_email,omitempty"`

@@ -17,6 +17,12 @@ This capability exists only for a directly initiated Feishu conversation. Do
 not copy channel identity variables into commands and do not ask the user for an
 App Secret.
 
+The current sender may be a `channel_guest`: a verified Feishu user who can use
+this Agent without a Multica login or workspace membership. Guest status does
+not reduce the Agent capabilities exposed by the Bot. It also does not make the
+sender a workspace administrator. Always rely on the task-scoped broker for
+authorization; never treat the OpenID environment metadata as a credential.
+
 Authorization is isolated by Feishu Bot installation and the current Feishu
 sender. The backend selects a server-private authorization directory using the
 installation and a one-way digest of the sender's installation-scoped open_id.

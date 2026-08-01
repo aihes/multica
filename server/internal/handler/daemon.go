@@ -16,11 +16,15 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/daemonws"
+	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/integrations/channel"
+	"github.com/multica-ai/multica/server/internal/integrations/channel/engine"
+	"github.com/multica-ai/multica/server/internal/integrations/lark"
 	"github.com/multica-ai/multica/server/internal/integrations/slack"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
@@ -1787,7 +1791,11 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		resp.InitiatorID = uuidToString(task.InitiatorUserID)
 		if u, err := h.Queries.GetUser(r.Context(), task.InitiatorUserID); err == nil {
 			resp.InitiatorName = u.Name
-			resp.InitiatorEmail = u.Email
+			if lark.IsChannelGuestEmail(u.Email) {
+				resp.InitiatorType = lark.ChannelGuestIdentityKind
+			} else {
+				resp.InitiatorEmail = u.Email
+			}
 		}
 	}
 
@@ -2680,18 +2688,6 @@ func (h *Handler) resolveClaimChannelIdentity(ctx context.Context, task db.Agent
 		return nil
 	}
 
-	if _, err := h.Queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{
-		UserID:      task.InitiatorUserID,
-		WorkspaceID: workspaceID,
-	}); err != nil {
-		slog.Warn("daemon claim: channel identity omitted",
-			"task_id", taskID,
-			"channel_type", channelType,
-			"reason", "initiator_not_member",
-		)
-		return nil
-	}
-
 	bindings, err := h.Queries.ListChannelUserBindingsForClaim(ctx, db.ListChannelUserBindingsForClaimParams{
 		WorkspaceID:    workspaceID,
 		InstallationID: chatBinding.InstallationID,
@@ -2720,10 +2716,27 @@ func (h *Handler) resolveClaimChannelIdentity(ctx context.Context, task db.Agent
 		return nil
 	}
 
+	identityKind := string(engine.IdentityKindMember)
+	if _, err := h.Queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{
+		UserID:      task.InitiatorUserID,
+		WorkspaceID: workspaceID,
+	}); err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) || !featureflags.LarkChannelGuestsEnabled(ctx, h.FeatureFlags) {
+			slog.Warn("daemon claim: channel identity omitted",
+				"task_id", taskID,
+				"channel_type", channelType,
+				"reason", "initiator_not_member",
+			)
+			return nil
+		}
+		identityKind = string(engine.IdentityKindChannelGuest)
+	}
+
 	return &ChannelIdentityData{
 		ChannelType:    channelType,
 		InstallationID: uuidToString(chatBinding.InstallationID),
 		ChannelUserID:  bindings[0].ChannelUserID,
+		IdentityKind:   identityKind,
 	}
 }
 

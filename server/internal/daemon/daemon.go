@@ -71,6 +71,7 @@ const (
 	channelTypeEnv           = "MULTICA_CHANNEL_TYPE"
 	channelInstallationIDEnv = "MULTICA_CHANNEL_INSTALLATION_ID"
 	channelUserIDEnv         = "MULTICA_CHANNEL_USER_ID"
+	channelIdentityKindEnv   = "MULTICA_CHANNEL_IDENTITY_KIND"
 	larkOpenIDEnv            = "MULTICA_LARK_OPEN_ID"
 	// defaultTaskPrepareTimeout is a hard liveness bound for everything after
 	// claim and before StartTask succeeds: runtime resolution, skill bundles,
@@ -119,13 +120,20 @@ func channelIdentityEnvironment(task Task) (map[string]string, string) {
 	channelType := strings.TrimSpace(task.ChannelIdentity.ChannelType)
 	installationID := strings.TrimSpace(task.ChannelIdentity.InstallationID)
 	channelUserID := strings.TrimSpace(task.ChannelIdentity.ChannelUserID)
+	identityKind := strings.TrimSpace(task.ChannelIdentity.IdentityKind)
+	if identityKind == "" {
+		identityKind = "member"
+	}
 	if channelType == "" || installationID == "" || channelUserID == "" {
 		return nil, "identity_incomplete"
 	}
 	if channelType != strings.TrimSpace(task.ChatChannelType) {
 		return nil, "channel_type_mismatch"
 	}
-	for _, value := range []string{channelType, installationID, channelUserID} {
+	if identityKind != "member" && identityKind != "channel_guest" {
+		return nil, "identity_kind_invalid"
+	}
+	for _, value := range []string{channelType, installationID, channelUserID, identityKind} {
 		if len(value) > 512 || strings.ContainsAny(value, "\x00\r\n") {
 			return nil, "identity_invalid"
 		}
@@ -135,6 +143,7 @@ func channelIdentityEnvironment(task Task) (map[string]string, string) {
 		channelTypeEnv:           channelType,
 		channelInstallationIDEnv: installationID,
 		channelUserIDEnv:         channelUserID,
+		channelIdentityKindEnv:   identityKind,
 	}
 	if channelType == execenv.ChannelTypeFeishu {
 		env[larkOpenIDEnv] = channelUserID

@@ -5,7 +5,8 @@
 Every command is bound to all of the following server-attested values:
 
 1. the Feishu Bot installation connected to this Agent;
-2. the Multica user attributed as the direct human initiator of this task;
+2. the Multica member or installation-scoped channel guest attributed as the
+   direct human initiator of this task;
 3. the installation-scoped Feishu open_id bound to that Multica user.
 
 The Agent cannot supply or override any of these values. Multica stores the real
@@ -24,6 +25,8 @@ Consequences:
   still resolves its own sender.
 - A workspace owner, Bot creator, Agent owner, or previously authorized member
   does not authorize anyone else.
+- A channel guest does not need a Multica login or member row. Their shadow user
+  exists only for durable attribution and per-sender authorization isolation.
 
 ## Required check
 

@@ -278,6 +278,7 @@ type ChannelIdentityData struct {
 	ChannelType    string `json:"channel_type"`
 	InstallationID string `json:"installation_id"`
 	ChannelUserID  string `json:"channel_user_id"`
+	IdentityKind   string `json:"identity_kind,omitempty"`
 }
 
 type AgentTaskResponse struct {
@@ -387,7 +388,7 @@ type AgentTaskResponse struct {
 	// per-person privacy / access rules instead of seeing every requester as
 	// the owner. The agent's effective Multica credentials stay owner-scoped —
 	// this is an attested identity, not a credential. See MUL-2645.
-	InitiatorType  string `json:"initiator_type,omitempty"`  // "member" or "agent"
+	InitiatorType  string `json:"initiator_type,omitempty"`  // "member", "channel_guest", or "agent"
 	InitiatorID    string `json:"initiator_id,omitempty"`    // user UUID (member) or agent UUID
 	InitiatorName  string `json:"initiator_name,omitempty"`  // display name of the initiator
 	InitiatorEmail string `json:"initiator_email,omitempty"` // member email; empty for agent initiators
