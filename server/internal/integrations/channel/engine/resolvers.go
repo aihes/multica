@@ -73,9 +73,19 @@ type ResolvedInstallation struct {
 	Platform        any
 }
 
-// ResolvedIdentity is the sender mapped to a Multica user.
+type IdentityKind string
+
+const (
+	IdentityKindMember       IdentityKind = "member"
+	IdentityKindChannelGuest IdentityKind = "channel_guest"
+)
+
+// ResolvedIdentity is the sender mapped to a Multica user. Channel guests
+// have a real user row for durable chat/task attribution, but deliberately do
+// not have a workspace member row.
 type ResolvedIdentity struct {
 	UserID pgtype.UUID
+	Kind   IdentityKind
 }
 
 // EnsureSessionParams carries the inputs for SessionBinder.EnsureSession.
@@ -159,9 +169,11 @@ type InstallationResolver interface {
 	ResolveInstallation(ctx context.Context, msg channel.InboundMessage) (ResolvedInstallation, error)
 }
 
-// IdentityResolver maps the message sender to a Multica user within the
-// installation, re-checking workspace membership. Return ErrSenderUnbound or
-// ErrSenderNotMember for the product cases.
+// IdentityResolver maps the message sender to a durable Multica identity
+// within the installation. Platforms may require workspace membership or
+// materialize an installation-scoped channel guest according to an explicit
+// access policy. Return ErrSenderUnbound or ErrSenderNotMember for the product
+// cases.
 type IdentityResolver interface {
 	ResolveSender(ctx context.Context, inst ResolvedInstallation, msg channel.InboundMessage) (ResolvedIdentity, error)
 }

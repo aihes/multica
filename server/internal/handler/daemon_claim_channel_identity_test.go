@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/multica-ai/multica/server/internal/featureflags"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -152,11 +153,35 @@ func TestClaimTaskByRuntime_ChannelIdentity(t *testing.T) {
 			}
 			if identity.ChannelType != tc.channelType ||
 				identity.InstallationID != fixture.InstallationID ||
-				identity.ChannelUserID != tc.channelUserID {
+				identity.ChannelUserID != tc.channelUserID ||
+				identity.IdentityKind != "member" {
 				t.Fatalf("channel_identity = %#v, want type=%q installation=%q user=%q",
 					identity, tc.channelType, fixture.InstallationID, tc.channelUserID)
 			}
 		})
+	}
+}
+
+func TestClaimTaskByRuntime_ChannelGuestIdentity(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	withFeatureFlag(t, testHandler, featureflags.LarkChannelGuests, true)
+	ctx := context.Background()
+	var userID string
+	if err := testPool.QueryRow(ctx, `
+		INSERT INTO "user" (name, email)
+		VALUES ('Feishu Guest', 'feishu-guest-claim@users.invalid')
+		RETURNING id
+	`).Scan(&userID); err != nil {
+		t.Fatalf("seed channel guest: %v", err)
+	}
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM "user" WHERE id = $1`, userID) })
+
+	fixture := seedClaimChannelIdentityFixture(t, ctx, "feishu", userID, "ou_channel_guest")
+	_, identity := claimChannelIdentity(t, fixture)
+	if identity == nil || identity.ChannelUserID != "ou_channel_guest" || identity.IdentityKind != "channel_guest" {
+		t.Fatalf("channel_identity = %#v, want channel guest", identity)
 	}
 }
 

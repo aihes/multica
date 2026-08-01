@@ -52,9 +52,12 @@
 //     guard rejects on purpose.
 //  3. Outbound card-message mapping lives in `lark_outbound_card_message`
 //     (per task/message), never on `chat_session.metadata`.
-//  4. Unbound users and non-workspace members never reach
-//     chat_session/chat_message. They land in `lark_inbound_audit` (no
-//     body) with a drop_reason and nothing else.
+//  4. By default, unbound users and non-workspace members never reach
+//     chat_session/chat_message. When the default-off lark_channel_guests
+//     flag is enabled, a verified sender is atomically materialized as an
+//     installation-scoped shadow user with no member row and may invoke only
+//     the Agent exposed by that Bot. Drops still land in lark_inbound_audit
+//     without a message body.
 //  5. `app_secret` is encrypted at rest via internal/util/secretbox.
 //     The DB never sees plaintext.
 package lark

@@ -44,14 +44,23 @@ func larkMsgFromRaw(msg channel.InboundMessage) (InboundMessage, error) {
 // shared session service, audit logger, and (optional) outbound replier +
 // typing indicator. Feishu is just another consumer of the channel-agnostic
 // engine.ChatSession — there is no Feishu-specific session implementation.
-func NewFeishuResolverSet(store *ChannelStore, session *engine.ChatSession, audit AuditLogger, replier OutcomeReplier, typing *TypingIndicatorManager, media engine.MediaResolver) engine.ResolverSet {
+type FeishuResolverOptions struct {
+	AllowChannelGuests bool
+	GuestIdentity      *ChannelGuestIdentityService
+}
+
+func NewFeishuResolverSet(store *ChannelStore, session *engine.ChatSession, audit AuditLogger, replier OutcomeReplier, typing *TypingIndicatorManager, media engine.MediaResolver, opts FeishuResolverOptions) engine.ResolverSet {
 	set := engine.ResolverSet{
 		Installation: &feishuInstallationResolver{store: store},
-		Identity:     &feishuIdentityResolver{store: store},
-		Dedup:        &feishuDeduper{store: store},
-		Session:      &feishuSessionBinder{session: session},
-		Audit:        &feishuAuditor{audit: audit},
-		OriginType:   originFeishuChat,
+		Identity: &feishuIdentityResolver{
+			store:              store,
+			allowChannelGuests: opts.AllowChannelGuests,
+			guestIdentity:      opts.GuestIdentity,
+		},
+		Dedup:      &feishuDeduper{store: store},
+		Session:    &feishuSessionBinder{session: session},
+		Audit:      &feishuAuditor{audit: audit},
+		OriginType: originFeishuChat,
 	}
 	if replier != nil {
 		set.Replier = &feishuOutboundReplier{replier: replier}
@@ -93,7 +102,11 @@ func (r *feishuInstallationResolver) ResolveInstallation(ctx context.Context, ms
 
 // ---- identity ----
 
-type feishuIdentityResolver struct{ store *ChannelStore }
+type feishuIdentityResolver struct {
+	store              *ChannelStore
+	allowChannelGuests bool
+	guestIdentity      *ChannelGuestIdentityService
+}
 
 func (r *feishuIdentityResolver) ResolveSender(ctx context.Context, inst engine.ResolvedInstallation, msg channel.InboundMessage) (engine.ResolvedIdentity, error) {
 	binding, err := r.store.GetLarkUserBindingByOpenID(ctx, GetUserBindingByOpenIDParams{
@@ -101,19 +114,26 @@ func (r *feishuIdentityResolver) ResolveSender(ctx context.Context, inst engine.
 		ChannelUserID:  msg.Source.SenderID,
 	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, pgx.ErrNoRows) && r.allowChannelGuests && r.guestIdentity != nil {
+			binding, err = r.guestIdentity.ResolveOrCreate(ctx, inst, msg.Source.SenderID)
+		} else if errors.Is(err, pgx.ErrNoRows) {
 			return engine.ResolvedIdentity{}, engine.ErrSenderUnbound
 		}
-		return engine.ResolvedIdentity{}, err
+		if err != nil {
+			return engine.ResolvedIdentity{}, err
+		}
 	}
 	isMember, err := r.store.IsWorkspaceMember(ctx, inst.WorkspaceID, binding.MulticaUserID)
 	if err != nil {
 		return engine.ResolvedIdentity{}, err
 	}
-	if !isMember {
+	if isMember {
+		return engine.ResolvedIdentity{UserID: binding.MulticaUserID, Kind: engine.IdentityKindMember}, nil
+	}
+	if !r.allowChannelGuests {
 		return engine.ResolvedIdentity{}, engine.ErrSenderNotMember
 	}
-	return engine.ResolvedIdentity{UserID: binding.MulticaUserID}, nil
+	return engine.ResolvedIdentity{UserID: binding.MulticaUserID, Kind: engine.IdentityKindChannelGuest}, nil
 }
 
 // ---- dedup ----

@@ -4646,6 +4646,18 @@ func TestTaskInitiatorBlockAgent(t *testing.T) {
 	}
 }
 
+func TestTaskInitiatorBlockChannelGuest(t *testing.T) {
+	t.Parallel()
+	block := BuildTaskInitiatorBlock("channel_guest", "Feishu user 1234", "feishu-guest-secret@users.invalid")
+
+	if !strings.Contains(block, "an authenticated Feishu user of this Agent") {
+		t.Errorf("expected channel-guest phrasing\n---\n%s", block)
+	}
+	if strings.Contains(block, "feishu-guest-secret@users.invalid") || strings.Contains(block, "a member of this workspace") {
+		t.Errorf("channel guest leaked internal email or was described as a member\n---\n%s", block)
+	}
+}
+
 // TestBuildMetaSkillContentOmitsTaskInitiatorWhenNoName ensures tasks with no
 // attributable human initiator (on-assign / autopilot / quick-create, where
 // the fields stay empty) skip the heading entirely — a bare heading would be
